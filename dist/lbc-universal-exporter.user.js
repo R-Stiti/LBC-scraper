@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         LBC Universal Exporter (PDF + JSON par catégorie)
 // @namespace    https://www.leboncoin.fr/
-// @version      1.1.0
-// @description  Exporte n'importe quelle annonce Leboncoin en PDF (fiche + description + photos HD) et/ou JSON, rangés dans LBC_Exporter/<Catégorie>/.
+// @version      1.2.0
+// @description  Exporte n'importe quelle annonce Leboncoin en PDF (fiche + Autoviza + description + photos HD) et/ou JSON, rangés dans LBC_Exporter/<Catégorie>/.
 // @match        https://www.leboncoin.fr/*
 // @require      https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js
 // @grant        GM_xmlhttpRequest
@@ -10,6 +10,7 @@
 // @grant        GM_download
 // @connect      www.leboncoin.fr
 // @connect      img.leboncoin.fr
+// @connect      autoviza.fr
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -43,7 +44,10 @@
     "car_price_max",
     "car_price_positioning",
     "vehicle_history_report_public_url",
-    "virtual_tour"
+    "virtual_tour",
+    "ad_warranty_type",
+    "vehicle_available_payment_methods",
+    "vehicle_is_eligible_p2p"
   ]);
 
   // src/utils/format.js
@@ -174,12 +178,158 @@
     };
   }
 
+  // src/extractors/autoviza.js
+  var USAGE_LABELS = [
+    "Location courte-durée",
+    "Démonstration",
+    "Auto-école",
+    "Taxi/VTC",
+    "Administratif"
+  ];
+  var DATE_LINE_REGEX = /^(?:19|20)\d{2}\s*,\s*[a-zà-ÿ]+$/i;
+  var KM_LINE_REGEX = /^(\d[\d\s\u00a0\u202f]*)\s*km$/i;
+  function fetchUrlText(url) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: "GET",
+        url,
+        timeout: 12e3,
+        onload: (resp) => {
+          if (resp.status >= 200 && resp.status < 400 && resp.responseText) {
+            resolve(resp.responseText);
+          } else {
+            reject(new Error(`Autoviza HTTP ${resp.status}`));
+          }
+        },
+        onerror: () => reject(new Error("Erreur reseau Autoviza")),
+        ontimeout: () => reject(new Error("Timeout Autoviza"))
+      });
+    });
+  }
+  function cleanLines(rootEl) {
+    return (rootEl.innerText || rootEl.textContent || "").split("\n").map((l) => l.replace(/[\u00a0\u202f]/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean);
+  }
+  function parseAutovizaHtml(html, url) {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const fullText = (doc.body?.textContent || "").replace(/[\u00a0\u202f]/g, " ");
+    const usages = {};
+    const usagesDetectes = [];
+    USAGE_LABELS.forEach((label) => {
+      const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`${escaped}\\s*(Non d[eé]tect[eé]|D[eé]tect[eé])`, "i");
+      const m = fullText.match(re);
+      if (m) {
+        const val = m[1].trim();
+        usages[label] = val;
+        if (!/^non\s/i.test(val)) {
+          usagesDetectes.push(label);
+        }
+      }
+    });
+    const evenements = [];
+    const listItems = Array.from(doc.querySelectorAll("ol li"));
+    listItems.forEach((li) => {
+      const lines = cleanLines(li);
+      if (lines.length === 0) return;
+      const joined = lines.join(" | ");
+      const looksLikeEvent = lines.some((l) => DATE_LINE_REGEX.test(l)) || /importation|mise en circulation|changement de titulaire|kilom[eé]trage|sans informations|contr[oô]le technique|sinistre|expertise/i.test(joined);
+      if (!looksLikeEvent) return;
+      let proprietaire = null;
+      let date = null;
+      let km = null;
+      const rest = [];
+      lines.forEach((line) => {
+        if (proprietaire === null && /^(\d{1,2}|\?)$/.test(line)) {
+          proprietaire = line === "?" ? "?" : Number(line);
+          return;
+        }
+        if (!date && DATE_LINE_REGEX.test(line)) {
+          date = line;
+          return;
+        }
+        const kmMatch = line.match(KM_LINE_REGEX);
+        if (km === null && kmMatch) {
+          km = Number(kmMatch[1].replace(/\s/g, ""));
+          return;
+        }
+        if (/^d[eé]partement$/i.test(line)) {
+          return;
+        }
+        rest.push(line);
+      });
+      const evenement = rest[0] || "";
+      const detail = rest.slice(1).join(" - ") || null;
+      evenements.push({
+        date,
+        km,
+        proprietaire,
+        evenement,
+        detail
+      });
+    });
+    const alertes = [];
+    let maxOwners = 0;
+    evenements.forEach((ev) => {
+      if (typeof ev.proprietaire === "number" && ev.proprietaire > maxOwners) {
+        maxOwners = ev.proprietaire;
+      }
+      const text = `${ev.evenement} ${ev.detail || ""}`;
+      if (/importation/i.test(text)) {
+        alertes.push(`Vehicule importe (${ev.date || "date inconnue"})`);
+      }
+      if (/sans informations/i.test(text)) {
+        alertes.push(ev.detail || ev.evenement);
+      }
+      if (/sinistre|accident|vge|vei/i.test(text)) {
+        alertes.push(`Evenement sinistre/expertise detecte (${ev.date || ""})`);
+      }
+    });
+    if (usagesDetectes.length > 0) {
+      alertes.push(`Usage special detecte : ${usagesDetectes.join(", ")}`);
+    }
+    const kmChrono = evenements.filter((ev) => typeof ev.km === "number" && ev.km > 0).slice().reverse();
+    for (let i = 1; i < kmChrono.length; i++) {
+      const prev = kmChrono[i - 1];
+      const curr = kmChrono[i];
+      if (curr.km < prev.km - 500) {
+        alertes.push(
+          `Baisse de kilometrage relevee : ${prev.km} km (${prev.date || "?"}) -> ${curr.km} km (${curr.date || "?"})`
+        );
+      }
+    }
+    return {
+      statut: evenements.length > 0 ? "ok" : "partiel",
+      url,
+      nb_proprietaires_detectes: maxOwners || null,
+      usages_speciaux: usages,
+      alertes: [...new Set(alertes)],
+      evenements
+    };
+  }
+  async function fetchAutovizaReport(url) {
+    if (!url) return null;
+    try {
+      const html = await fetchUrlText(url);
+      return parseAutovizaHtml(html, url);
+    } catch (err) {
+      console.warn("[LBC Universal Exporter] Autoviza indisponible:", err);
+      return {
+        statut: "indisponible",
+        url,
+        erreur: err.message || String(err),
+        alertes: [],
+        evenements: []
+      };
+    }
+  }
+
   // src/extractors/normalize.js
   function normalizeAd(raw, adUrl, parsedUrl) {
     const rawAttrMap = {};
     const cleanAttributes = {};
     const usefulLinks = {};
     const priceInsights = {};
+    const teaserHistory = {};
     (raw.attributes || []).forEach((a) => {
       if (!a) return;
       const key = a.key || "";
@@ -210,6 +360,11 @@
       }
       if (key === "car_price_positioning") {
         priceInsights.positionnement_prix = strVal;
+        return;
+      }
+      if (key.startsWith("vehicle_history_teaser_")) {
+        const shortKey = key.replace("vehicle_history_teaser_", "");
+        teaserHistory[shortKey] = strVal;
         return;
       }
       if (IGNORED_ATTR_KEYS.has(key)) return;
@@ -251,6 +406,8 @@
       },
       caracteristiques: cleanAttributes,
       liens_utiles: usefulLinks,
+      resume_historique_lbc: Object.keys(teaserHistory).length ? teaserHistory : null,
+      historique_autoviza: null,
       description: raw.body || "",
       photos: {
         nombre: photos.length,
@@ -259,30 +416,37 @@
       attributs_bruts: rawAttrMap
     };
   }
-  async function loadAdData(adUrl) {
+  async function enrichWithAutoviza(ad, onStatus) {
+    const autovizaUrl = ad.liens_utiles?.["Rapport historique (Autoviza)"];
+    if (!autovizaUrl) return ad;
+    if (onStatus) onStatus("Autoviza...");
+    ad.historique_autoviza = await fetchAutovizaReport(autovizaUrl);
+    return ad;
+  }
+  async function loadAdData(adUrl, onStatus) {
     const parsedUrl = parseAdUrl(adUrl);
     if (!parsedUrl) throw new Error("URL d'annonce non reconnue.");
     const currentParsed = parseAdUrl(location.href);
     const isCurrentAdPage = currentParsed && currentParsed.id === parsedUrl.id;
     if (isCurrentAdPage) {
       const localAd = extractAdFromNextDataDoc(document, parsedUrl.id);
-      if (localAd) return normalizeAd(localAd, adUrl, parsedUrl);
+      if (localAd) return enrichWithAutoviza(normalizeAd(localAd, adUrl, parsedUrl), onStatus);
     }
     try {
       const html = await fetchHtmlViaSession(adUrl);
       const doc = new DOMParser().parseFromString(html, "text/html");
       const fetchedAd = extractAdFromNextDataDoc(doc, parsedUrl.id);
-      if (fetchedAd) return normalizeAd(fetchedAd, adUrl, parsedUrl);
+      if (fetchedAd) return enrichWithAutoviza(normalizeAd(fetchedAd, adUrl, parsedUrl), onStatus);
     } catch (err) {
       if (isCurrentAdPage) {
         const domAd = extractAdFromCurrentDom(adUrl, parsedUrl);
-        if (domAd) return normalizeAd(domAd, adUrl, parsedUrl);
+        if (domAd) return enrichWithAutoviza(normalizeAd(domAd, adUrl, parsedUrl), onStatus);
       }
       throw err;
     }
     if (isCurrentAdPage) {
       const domAd = extractAdFromCurrentDom(adUrl, parsedUrl);
-      if (domAd) return normalizeAd(domAd, adUrl, parsedUrl);
+      if (domAd) return enrichWithAutoviza(normalizeAd(domAd, adUrl, parsedUrl), onStatus);
     }
     throw new Error("Impossible de lire les données (ouvre l'annonce puis réessaie).");
   }
@@ -539,6 +703,65 @@
       }
       y += 4;
     }
+    const av = ad.historique_autoviza;
+    if (av) {
+      ensureSpace(18);
+      doc.setTextColor(20, 20, 20);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(11.5);
+      const ownerCount = av.nb_proprietaires_detectes || ad.resume_historique_lbc?.owners;
+      const avTitle = ownerCount ? `Historique Autoviza (${ownerCount} proprietaire(s) detecte(s))` : "Historique Autoviza";
+      doc.text(sanitizeForPdf(avTitle), margin, y);
+      y += 5;
+      if (av.statut === "indisponible") {
+        doc.setFont("helvetica", "italic");
+        doc.setFontSize(8.8);
+        doc.setTextColor(120, 120, 120);
+        doc.text(sanitizeForPdf(`Rapport non recupere automatiquement (${av.erreur || "voir lien"}).`), margin, y);
+        y += 5;
+      } else {
+        if (av.alertes && av.alertes.length > 0) {
+          const alertLines = av.alertes.flatMap(
+            (a) => doc.splitTextToSize(sanitizeForPdf(`! ${a}`), contentW - 6)
+          );
+          const boxH = alertLines.length * 4.2 + 4;
+          ensureSpace(boxH + 3);
+          doc.setFillColor(254, 242, 242);
+          doc.setDrawColor(220, 38, 38);
+          doc.rect(margin, y, contentW, boxH, "FD");
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(8.8);
+          doc.setTextColor(185, 28, 28);
+          doc.text(alertLines, margin + 3, y + 4.5);
+          y += boxH + 3;
+        }
+        if (av.evenements && av.evenements.length > 0) {
+          doc.setFontSize(8.5);
+          av.evenements.forEach((ev, idx) => {
+            const parts = [
+              ev.date || "Date ?",
+              ev.km != null ? `${ev.km.toLocaleString("fr-FR").replace(/\s/g, " ")} km` : null,
+              ev.proprietaire != null ? `Prop. #${ev.proprietaire}` : null,
+              ev.evenement,
+              ev.detail
+            ].filter(Boolean);
+            const lineText = sanitizeForPdf(parts.join("  |  "));
+            const wrapped = doc.splitTextToSize(lineText, contentW - 4);
+            const rowH = wrapped.length * 4 + 2;
+            ensureSpace(rowH + 1);
+            if (idx % 2 === 0) {
+              doc.setFillColor(248, 250, 252);
+              doc.rect(margin, y, contentW, rowH, "F");
+            }
+            doc.setFont("helvetica", "normal");
+            doc.setTextColor(35, 35, 35);
+            doc.text(wrapped, margin + 2, y + 3.6);
+            y += rowH;
+          });
+          y += 3;
+        }
+      }
+    }
     const linkEntries = Object.entries(ad.liens_utiles || {});
     if (linkEntries.length > 0) {
       ensureSpace(12);
@@ -646,7 +869,9 @@
         const originalText = btn.textContent;
         try {
           btn.textContent = "Chargement...";
-          const adData = await loadAdData(adUrl);
+          const adData = await loadAdData(adUrl, (status) => {
+            btn.textContent = status;
+          });
           let lastResult = null;
           if (mode === "json" || mode === "both") {
             lastResult = await exportJson(adData);

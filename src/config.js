@@ -25,5 +25,8 @@ export const IGNORED_ATTR_KEYS = new Set([
   'car_price_max',
   'car_price_positioning',
   'vehicle_history_report_public_url',
-  'virtual_tour'
+  'virtual_tour',
+  'ad_warranty_type',
+  'vehicle_available_payment_methods',
+  'vehicle_is_eligible_p2p'
 ]);

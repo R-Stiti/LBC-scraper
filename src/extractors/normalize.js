@@ -2,12 +2,14 @@ import { IGNORED_ATTR_KEYS } from '../config.js';
 import { parseAdUrl } from '../utils/format.js';
 import { extractAdFromNextDataDoc, fetchHtmlViaSession } from './nextData.js';
 import { extractAdFromCurrentDom } from './domFallback.js';
+import { fetchAutovizaReport } from './autoviza.js';
 
 export function normalizeAd(raw, adUrl, parsedUrl) {
   const rawAttrMap = {};
   const cleanAttributes = {};
   const usefulLinks = {};
   const priceInsights = {};
+  const teaserHistory = {};
 
   (raw.attributes || []).forEach((a) => {
     if (!a) return;
@@ -42,6 +44,13 @@ export function normalizeAd(raw, adUrl, parsedUrl) {
     }
     if (key === 'car_price_positioning') {
       priceInsights.positionnement_prix = strVal;
+      return;
+    }
+
+    // Regroupe les clés vehicle_history_teaser_* au lieu de polluer le tableau principal
+    if (key.startsWith('vehicle_history_teaser_')) {
+      const shortKey = key.replace('vehicle_history_teaser_', '');
+      teaserHistory[shortKey] = strVal;
       return;
     }
 
@@ -87,6 +96,8 @@ export function normalizeAd(raw, adUrl, parsedUrl) {
     },
     caracteristiques: cleanAttributes,
     liens_utiles: usefulLinks,
+    resume_historique_lbc: Object.keys(teaserHistory).length ? teaserHistory : null,
+    historique_autoviza: null,
     description: raw.body || '',
     photos: {
       nombre: photos.length,
@@ -96,7 +107,15 @@ export function normalizeAd(raw, adUrl, parsedUrl) {
   };
 }
 
-export async function loadAdData(adUrl) {
+async function enrichWithAutoviza(ad, onStatus) {
+  const autovizaUrl = ad.liens_utiles?.['Rapport historique (Autoviza)'];
+  if (!autovizaUrl) return ad;
+  if (onStatus) onStatus('Autoviza...');
+  ad.historique_autoviza = await fetchAutovizaReport(autovizaUrl);
+  return ad;
+}
+
+export async function loadAdData(adUrl, onStatus) {
   const parsedUrl = parseAdUrl(adUrl);
   if (!parsedUrl) throw new Error("URL d'annonce non reconnue.");
 
@@ -105,25 +124,25 @@ export async function loadAdData(adUrl) {
 
   if (isCurrentAdPage) {
     const localAd = extractAdFromNextDataDoc(document, parsedUrl.id);
-    if (localAd) return normalizeAd(localAd, adUrl, parsedUrl);
+    if (localAd) return enrichWithAutoviza(normalizeAd(localAd, adUrl, parsedUrl), onStatus);
   }
 
   try {
     const html = await fetchHtmlViaSession(adUrl);
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const fetchedAd = extractAdFromNextDataDoc(doc, parsedUrl.id);
-    if (fetchedAd) return normalizeAd(fetchedAd, adUrl, parsedUrl);
+    if (fetchedAd) return enrichWithAutoviza(normalizeAd(fetchedAd, adUrl, parsedUrl), onStatus);
   } catch (err) {
     if (isCurrentAdPage) {
       const domAd = extractAdFromCurrentDom(adUrl, parsedUrl);
-      if (domAd) return normalizeAd(domAd, adUrl, parsedUrl);
+      if (domAd) return enrichWithAutoviza(normalizeAd(domAd, adUrl, parsedUrl), onStatus);
     }
     throw err;
   }
 
   if (isCurrentAdPage) {
     const domAd = extractAdFromCurrentDom(adUrl, parsedUrl);
-    if (domAd) return normalizeAd(domAd, adUrl, parsedUrl);
+    if (domAd) return enrichWithAutoviza(normalizeAd(domAd, adUrl, parsedUrl), onStatus);
   }
 
   throw new Error("Impossible de lire les données (ouvre l'annonce puis réessaie).");

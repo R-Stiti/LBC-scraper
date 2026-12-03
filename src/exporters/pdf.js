@@ -157,6 +157,75 @@ export async function exportPdf(ad, onStatus) {
     y += 4;
   }
 
+  // --- Historique Autoviza (si disponible) ---
+  const av = ad.historique_autoviza;
+  if (av) {
+    ensureSpace(18);
+    doc.setTextColor(20, 20, 20);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11.5);
+    const ownerCount = av.nb_proprietaires_detectes || ad.resume_historique_lbc?.owners;
+    const avTitle = ownerCount
+      ? `Historique Autoviza (${ownerCount} proprietaire(s) detecte(s))`
+      : 'Historique Autoviza';
+    doc.text(sanitizeForPdf(avTitle), margin, y);
+    y += 5;
+
+    if (av.statut === 'indisponible') {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.8);
+      doc.setTextColor(120, 120, 120);
+      doc.text(sanitizeForPdf(`Rapport non recupere automatiquement (${av.erreur || 'voir lien'}).`), margin, y);
+      y += 5;
+    } else {
+      // Encadré d'alertes
+      if (av.alertes && av.alertes.length > 0) {
+        const alertLines = av.alertes.flatMap((a) =>
+          doc.splitTextToSize(sanitizeForPdf(`! ${a}`), contentW - 6)
+        );
+        const boxH = alertLines.length * 4.2 + 4;
+        ensureSpace(boxH + 3);
+        doc.setFillColor(254, 242, 242);
+        doc.setDrawColor(220, 38, 38);
+        doc.rect(margin, y, contentW, boxH, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.8);
+        doc.setTextColor(185, 28, 28);
+        doc.text(alertLines, margin + 3, y + 4.5);
+        y += boxH + 3;
+      }
+
+      // Timeline
+      if (av.evenements && av.evenements.length > 0) {
+        doc.setFontSize(8.5);
+        av.evenements.forEach((ev, idx) => {
+          const parts = [
+            ev.date || 'Date ?',
+            ev.km != null ? `${ev.km.toLocaleString('fr-FR').replace(/\s/g, ' ')} km` : null,
+            ev.proprietaire != null ? `Prop. #${ev.proprietaire}` : null,
+            ev.evenement,
+            ev.detail
+          ].filter(Boolean);
+
+          const lineText = sanitizeForPdf(parts.join('  |  '));
+          const wrapped = doc.splitTextToSize(lineText, contentW - 4);
+          const rowH = wrapped.length * 4 + 2;
+          ensureSpace(rowH + 1);
+
+          if (idx % 2 === 0) {
+            doc.setFillColor(248, 250, 252);
+            doc.rect(margin, y, contentW, rowH, 'F');
+          }
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(35, 35, 35);
+          doc.text(wrapped, margin + 2, y + 3.6);
+          y += rowH;
+        });
+        y += 3;
+      }
+    }
+  }
+
   // --- Liens utiles ---
   const linkEntries = Object.entries(ad.liens_utiles || {});
   if (linkEntries.length > 0) {

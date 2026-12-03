@@ -8,7 +8,7 @@ const banner = `// ==UserScript==
 // @name         LBC Universal Exporter (PDF + JSON par catégorie)
 // @namespace    https://www.leboncoin.fr/
 // @version      ${pkg.version}
-// @description  Exporte n'importe quelle annonce Leboncoin en PDF (fiche + description + photos HD) et/ou JSON, rangés dans LBC_Exporter/<Catégorie>/.
+// @description  Exporte n'importe quelle annonce Leboncoin en PDF (fiche + Autoviza + description + photos HD) et/ou JSON, rangés dans LBC_Exporter/<Catégorie>/.
 // @match        https://www.leboncoin.fr/*
 // @require      https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js
 // @grant        GM_xmlhttpRequest
@@ -16,6 +16,7 @@ const banner = `// ==UserScript==
 // @grant        GM_download
 // @connect      www.leboncoin.fr
 // @connect      img.leboncoin.fr
+// @connect      autoviza.fr
 // @run-at       document-idle
 // ==/UserScript==
 `;

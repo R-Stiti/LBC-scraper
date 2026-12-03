@@ -37,7 +37,9 @@ export function createActionBar(adUrl, isFullPage = false) {
 
       try {
         btn.textContent = 'Chargement...';
-        const adData = await loadAdData(adUrl);
+        const adData = await loadAdData(adUrl, (status) => {
+          btn.textContent = status;
+        });
         let lastResult = null;
 
         if (mode === 'json' || mode === 'both') {
