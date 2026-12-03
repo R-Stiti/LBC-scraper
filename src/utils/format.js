@@ -39,11 +39,20 @@ export function sanitizeForPdf(text) {
     .trim();
 }
 
+function getLocalDateFolder() {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 export function buildRelativePath(ad, ext) {
   const categoryFolder = sanitizePathSegment(
     ad.categorie?.nom || ad.categorie?.slug || 'Autres',
     40
   );
+  const dateFolder = getLocalDateFolder();
 
   const k = ad.attributs_bruts || {};
   let nameParts;
@@ -67,5 +76,5 @@ export function buildRelativePath(ad, ext) {
   }
 
   const baseName = sanitizePathSegment(nameParts.filter(Boolean).join('_'), 75);
-  return `${ROOT_FOLDER}/${categoryFolder}/${baseName}.${ext}`;
+  return `${ROOT_FOLDER}/${categoryFolder}/${dateFolder}/${baseName}.${ext}`;
 }

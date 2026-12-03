@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LBC Universal Exporter (PDF + JSON par catégorie)
 // @namespace    https://www.leboncoin.fr/
-// @version      1.2.0
+// @version      1.2.1
 // @description  Exporte n'importe quelle annonce Leboncoin en PDF (fiche + Autoviza + description + photos HD) et/ou JSON, rangés dans LBC_Exporter/<Catégorie>/.
 // @match        https://www.leboncoin.fr/*
 // @require      https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js
@@ -68,11 +68,19 @@
   function sanitizeForPdf(text) {
     return String(text ?? "").replace(/€/g, "EUR").replace(/œ/g, "oe").replace(/Œ/g, "OE").replace(/[’‘]/g, "'").replace(/[“”«»]/g, '"').replace(/[–—]/g, "-").replace(/[\u00a0\u202f\u2009]/g, " ").replace(/•/g, "-").replace(/…/g, "...").replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, "").replace(/[ \t]+\n/g, "\n").trim();
   }
+  function getLocalDateFolder() {
+    const now = /* @__PURE__ */ new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
   function buildRelativePath(ad, ext) {
     const categoryFolder = sanitizePathSegment(
       ad.categorie?.nom || ad.categorie?.slug || "Autres",
       40
     );
+    const dateFolder = getLocalDateFolder();
     const k = ad.attributs_bruts || {};
     let nameParts;
     if (k.brand || k.u_car_brand) {
@@ -93,7 +101,7 @@
       ];
     }
     const baseName = sanitizePathSegment(nameParts.filter(Boolean).join("_"), 75);
-    return `${ROOT_FOLDER}/${categoryFolder}/${baseName}.${ext}`;
+    return `${ROOT_FOLDER}/${categoryFolder}/${dateFolder}/${baseName}.${ext}`;
   }
 
   // src/extractors/nextData.js
