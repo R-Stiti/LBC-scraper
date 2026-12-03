@@ -1,0 +1,14 @@
+{
+  "name": "lbc-scraper",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Userscript Tampermonkey modulaire pour exporter les annonces Leboncoin en PDF (texte + photos HD) et JSON.",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

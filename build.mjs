@@ -1,0 +1,41 @@
+import * as esbuild from 'esbuild';
+import { readFileSync } from 'node:fs';
+
+const pkg = JSON.parse(readFileSync('./package.json', 'utf8'));
+const isWatch = process.argv.includes('--watch');
+
+const banner = `// ==UserScript==
+// @name         LBC Universal Exporter (PDF + JSON par catégorie)
+// @namespace    https://www.leboncoin.fr/
+// @version      ${pkg.version}
+// @description  Exporte n'importe quelle annonce Leboncoin en PDF (fiche + description + photos HD) et/ou JSON, rangés dans LBC_Exporter/<Catégorie>/.
+// @match        https://www.leboncoin.fr/*
+// @require      https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js
+// @grant        GM_xmlhttpRequest
+// @grant        GM_addStyle
+// @grant        GM_download
+// @connect      www.leboncoin.fr
+// @connect      img.leboncoin.fr
+// @run-at       document-idle
+// ==/UserScript==
+`;
+
+const buildOptions = {
+  entryPoints: ['src/main.js'],
+  bundle: true,
+  format: 'iife',
+  target: ['es2020'],
+  outfile: 'dist/lbc-universal-exporter.user.js',
+  loader: { '.css': 'text' },
+  banner: { js: banner },
+  charset: 'utf8',
+  logLevel: 'info'
+};
+
+if (isWatch) {
+  const ctx = await esbuild.context(buildOptions);
+  await ctx.watch();
+  console.log('Mode watch actif sur src/...');
+} else {
+  await esbuild.build(buildOptions);
+}
