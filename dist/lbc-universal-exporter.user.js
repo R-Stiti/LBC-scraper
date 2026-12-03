@@ -3,6 +3,8 @@
 // @namespace    https://www.leboncoin.fr/
 // @version      1.2.1
 // @description  Exporte n'importe quelle annonce Leboncoin en PDF (fiche + Autoviza + description + photos HD) et/ou JSON, rangés dans LBC_Exporter/<Catégorie>/.
+// @updateURL    https://raw.githubusercontent.com/R-Stiti/LBC-scraper/main/dist/lbc-universal-exporter.user.js
+// @downloadURL  https://raw.githubusercontent.com/R-Stiti/LBC-scraper/main/dist/lbc-universal-exporter.user.js
 // @match        https://www.leboncoin.fr/*
 // @require      https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js
 // @grant        GM_xmlhttpRequest
