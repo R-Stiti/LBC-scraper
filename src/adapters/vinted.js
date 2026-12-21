@@ -1,96 +1,34 @@
 import { parseVintedUrl } from '../utils/format.js';
+import {
+  cleanVintedUrl,
+  hasDistinctPair,
+  parseMoney,
+  formatDateIso,
+  normalizeVintedPhotoUrl,
+  pick,
+  detectLanguageHint,
+  readCleanText,
+  getDescEl,
+  readTitle,
+  extractSsrSignals,
+  extractDomSignals
+} from './vintedParsers.js';
 
 const SHOW_ORIGINAL_RE = /(?:montrer|voir|afficher)\s+(?:le\s+texte\s+|la\s+version\s+|l['’])?original|texte\s+original|version\s+originale|d['’]origine|(?:see|show|view)\s+original/i;
 const SHOW_TRANSLATION_RE = /(?:montrer|voir|afficher)\s+la\s+traduction|\b(?:traduire|translate)\b|(?:see|show|view)\s+translation/i;
 const TRANSLATED_BY_RE = /traduit(?:e)?\s+par|translated\s+by/i;
 const EXPAND_DESC_RE = /^(?:plus|voir plus|lire la suite|afficher plus|more|read more|\.{3}\s*plus)$/i;
-const IGNORED_SPEC_KEYS_RE = /^(?:acheter|message|envoyer un message|faire une offre|favoris|partager|signaler|protection acheteurs|frais de port|en savoir plus|paiement|livraison|suivre|contacter|voir le profil)$/i;
-const IGNORED_SPEC_VALS_RE = /^(?:acheter|message|faire une offre|suivre|voir plus|plus|moins)$/i;
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function cleanVintedUrl(url) {
-  try {
-    const u = new URL(url);
-    return `${u.origin}${u.pathname}`;
-  } catch {
-    return String(url || '').split('?')[0];
-  }
-}
-
-function normalizeCmp(str) {
-  return String(str || '').replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-function hasDistinctPair(a, b) {
-  const na = normalizeCmp(a);
-  const nb = normalizeCmp(b);
-  return Boolean(na && nb && na !== nb);
-}
-
-function parseMoney(val) {
-  if (val == null) return null;
-  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
-  if (typeof val === 'object') {
-    return parseMoney(val.amount ?? val.numeric ?? val.value);
-  }
-  const cleaned = String(val).replace(/\s/g, '').replace(',', '.');
-  const m = cleaned.match(/(\d+(?:\.\d+)?)/);
-  return m ? Number(m[1]) : null;
-}
-
-function formatDateIso(ts) {
-  if (!ts) return null;
-  if (typeof ts === 'number') {
-    const ms = ts < 1e12 ? ts * 1000 : ts;
-    const d = new Date(ms);
-    return Number.isNaN(d.getTime()) ? null : d.toISOString();
-  }
-  const d = new Date(ts);
-  return Number.isNaN(d.getTime()) ? String(ts) : d.toISOString();
-}
-
-function normalizeVintedPhotoUrl(url) {
-  if (!url) return null;
-  if (/avatar|50x50|100x100|icon/i.test(url)) return null;
-  return url;
-}
-
-function readCleanText(el) {
-  if (!el) return '';
-  const clone = el.cloneNode(true);
-  clone.querySelectorAll('button, [role="button"], [data-testid="translation-control"], script, style, svg').forEach((n) => n.remove());
-  clone.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
-  clone.querySelectorAll('p, div, li').forEach((blk) => blk.append('\n'));
-  return (clone.textContent || '')
-    .replace(/\r\n/g, '\n')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .replace(/\n\s*(?:plus|moins|voir plus|voir moins|read more|show less)\s*$/i, '')
-    .trim();
-}
-
-function getDescEl(doc) {
-  return (
-    doc.querySelector('[itemprop="description"]') ||
-    doc.querySelector('[data-testid="item-description"]')
-  );
-}
-
-function readTitle(doc) {
-  return (
-    doc.querySelector('[data-testid="item-page-summary-plugin"] h1')?.textContent?.trim() ||
-    doc.querySelector('h1')?.textContent?.trim() ||
-    ''
-  );
-}
-
 function readCurrentPair(doc) {
+  const descEl = getDescEl(doc);
   return {
     title: readTitle(doc),
-    desc: readCleanText(getDescEl(doc))
+    desc: readCleanText(descEl),
+    lang: descEl?.getAttribute('lang') || descEl?.closest('[lang]')?.getAttribute('lang') || null
   };
 }
 
@@ -110,171 +48,6 @@ async function expandTruncatedDescription(descEl) {
   return false;
 }
 
-// --- Décodage Next.js SSR (__next_f.push) ---
-
-function extractFlightStrings(raw) {
-  const out = [];
-  const marker = '__next_f.push([';
-  let idx = 0;
-
-  while ((idx = raw.indexOf(marker, idx)) !== -1) {
-    const comma = raw.indexOf(',', idx + marker.length);
-    if (comma === -1) break;
-    let q = comma + 1;
-    while (q < raw.length && /\s/.test(raw[q])) q++;
-    if (raw[q] !== '"') {
-      idx = comma + 1;
-      continue;
-    }
-
-    let i = q + 1;
-    let escaped = false;
-    while (i < raw.length) {
-      const ch = raw[i];
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        break;
-      }
-      i++;
-    }
-
-    if (i < raw.length && raw[i] === '"') {
-      try {
-        const decoded = JSON.parse(raw.slice(q, i + 1));
-        if (typeof decoded === 'string') out.push(decoded);
-      } catch {
-        // ignore
-      }
-      idx = i + 1;
-    } else {
-      break;
-    }
-  }
-  return out;
-}
-
-function extractBalancedObject(str, openIdx) {
-  if (openIdx < 0 || str[openIdx] !== '{') return null;
-  let depth = 0;
-  let inStr = false;
-  let escaped = false;
-  const limit = Math.min(str.length, openIdx + 120000);
-
-  for (let i = openIdx; i < limit; i++) {
-    const ch = str[i];
-    if (inStr) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inStr = false;
-      continue;
-    }
-    if (ch === '"') inStr = true;
-    else if (ch === '{') depth++;
-    else if (ch === '}') {
-      depth--;
-      if (depth === 0) return str.slice(openIdx, i + 1);
-    }
-  }
-  return null;
-}
-
-function findEnclosingObjects(str, pos, maxLevels = 3) {
-  const results = [];
-  let searchFrom = pos;
-  const minPos = Math.max(0, pos - 20000);
-
-  for (let lvl = 0; lvl < maxLevels; lvl++) {
-    const braceIdx = str.lastIndexOf('{', searchFrom);
-    if (braceIdx === -1 || braceIdx < minPos) break;
-    const rawObj = extractBalancedObject(str, braceIdx);
-    if (rawObj) {
-      try {
-        const parsed = JSON.parse(rawObj);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          results.push(parsed);
-        }
-      } catch {
-        // ignore
-      }
-    }
-    searchFrom = braceIdx - 1;
-  }
-  return results;
-}
-
-function extractSsrItemPayload(doc, itemId) {
-  const chunks = [];
-  doc.querySelectorAll('script').forEach((s) => {
-    if (s.type === 'application/ld+json') return;
-    const raw = s.textContent || '';
-    if (!raw) return;
-    if (raw.includes('__next_f.push')) {
-      chunks.push(...extractFlightStrings(raw));
-    } else if (raw.includes(String(itemId)) || raw.includes('feedback_reputation')) {
-      chunks.push(raw);
-    }
-  });
-
-  if (chunks.length === 0) return null;
-
-  const fullText = chunks.join('\n');
-  const merged = {};
-  const idRe = new RegExp(`"(?:id|item_id)"\\s*:\\s*"?${itemId}"?(?=[,\\s}])`, 'g');
-  let m;
-
-  while ((m = idRe.exec(fullText)) !== null) {
-    const objs = findEnclosingObjects(fullText, m.index, 2);
-    for (const obj of objs) {
-      const candidate =
-        obj.item && String(obj.item.id) === String(itemId)
-          ? obj.item
-          : String(obj.id) === String(itemId) || String(obj.item_id) === String(itemId)
-            ? obj
-            : null;
-      if (!candidate) continue;
-
-      const keys = Object.keys(candidate);
-      if (keys.length < 3) continue;
-      for (const k of keys) {
-        const v = candidate[k];
-        if (v !== undefined && v !== null && v !== '') {
-          if (merged[k] === undefined || (Array.isArray(v) && (!Array.isArray(merged[k]) || v.length > merged[k].length))) {
-            merged[k] = v;
-          }
-        }
-      }
-    }
-  }
-
-  // Complément éventuel : bloc vendeur sérialisé dans un composant voisin
-  if (!merged.user || !merged.user.login) {
-    const sellerId = merged.user_id || merged.seller_id || merged.user?.id;
-    const userRe = sellerId
-      ? new RegExp(`"id"\\s*:\\s*"?${sellerId}"?(?=[,\\s}])`, 'g')
-      : /"feedback_reputation"\s*:/g;
-
-    let um;
-    while ((um = userRe.exec(fullText)) !== null) {
-      const objs = findEnclosingObjects(fullText, um.index, 2);
-      for (const obj of objs) {
-        const u = obj.user?.login ? obj.user : obj.login ? obj : null;
-        if (u && (u.feedback_reputation != null || u.feedback_count != null || (sellerId && String(u.id) === String(sellerId)))) {
-          merged.user = { ...(merged.user || {}), ...u };
-          break;
-        }
-      }
-      if (merged.user?.login) break;
-    }
-  }
-
-  return Object.keys(merged).length > 0 ? merged : null;
-}
-
-// --- Bascule Traduction / Original dans le DOM ---
-
 function classifyToggleLabel(label) {
   if (SHOW_ORIGINAL_RE.test(label)) return 'viewing_translated';
   if (SHOW_TRANSLATION_RE.test(label)) return 'viewing_original';
@@ -283,7 +56,6 @@ function classifyToggleLabel(label) {
 }
 
 function findTranslationToggle(descEl) {
-  // 1. Sélecteur officiel Vinted repéré dans le DOM
   const direct = document.querySelector('[data-testid="translation-control"]');
   if (direct) {
     const label = [direct.textContent, direct.getAttribute('aria-label')]
@@ -291,11 +63,9 @@ function findTranslationToggle(descEl) {
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim();
-    const mode = classifyToggleLabel(label) || 'viewing_translated';
-    return { el: direct, mode, label };
+    return { el: direct, mode: classifyToggleLabel(label) || 'viewing_translated', label };
   }
 
-  // 2. Fallback si Vinted renomme le data-testid
   const scopes = [];
   let node = descEl;
   for (let i = 0; i < 5 && node && node !== document.body; i++) {
@@ -322,7 +92,6 @@ function findTranslationToggle(descEl) {
         .replace(/\s+/g, ' ')
         .trim();
       if (!label || label.length > 90) continue;
-
       const mode = classifyToggleLabel(label);
       if (mode) return { el, mode, label };
     }
@@ -362,7 +131,6 @@ async function captureLiveBilingualTexts(onStatus) {
   toggle.el.click();
   const { changed, pair: after } = await waitForPairChange(before, 3500);
 
-  // Remet la page dans son état d'affichage initial
   try {
     const restoreToggle = findTranslationToggle(getDescEl(document));
     if (restoreToggle && restoreToggle.mode !== toggle.mode) {
@@ -379,17 +147,8 @@ async function captureLiveBilingualTexts(onStatus) {
   const original = toggle.mode === 'viewing_translated' ? after : before;
   const translated = toggle.mode === 'viewing_translated' ? before : after;
 
-  return {
-    hasToggle: true,
-    hasBoth: true,
-    mode: toggle.mode,
-    before,
-    original,
-    translated
-  };
+  return { hasToggle: true, hasBoth: true, mode: toggle.mode, before, original, translated };
 }
-
-// --- Fetch HTML (pour export depuis la grille catalogue) ---
 
 async function fetchVintedHtml(url) {
   try {
@@ -420,147 +179,167 @@ async function fetchVintedHtml(url) {
   });
 }
 
-// --- Extraction combinée SSR + JSON-LD + DOM ---
+function formatBundleDiscounts(rawBundles) {
+  if (!Array.isArray(rawBundles) || rawBundles.length === 0) return null;
+  const parts = rawBundles
+    .map((b) => {
+      const count = pick(b, 'minimal_item_count', 'minimalItemCount', 'count');
+      const pct = pick(b, 'fraction', 'discount_percentage', 'discountPercentage', 'percentage');
+      if (count != null && pct != null) {
+        const val = Number(pct) <= 1 ? Math.round(Number(pct) * 100) : Math.round(Number(pct));
+        return `${count}+ art. : -${val}%`;
+      }
+      return null;
+    })
+    .filter(Boolean);
+  return parts.length ? parts.join(', ') : null;
+}
 
 function extractVintedFromDoc(doc, adUrl, itemId) {
   const cleanUrl = cleanVintedUrl(adUrl);
-  const ssr = extractSsrItemPayload(doc, itemId);
-
-  let ldProduct = null;
-  doc.querySelectorAll('script[type="application/ld+json"]').forEach((s) => {
-    try {
-      const data = JSON.parse(s.textContent);
-      const candidates = Array.isArray(data) ? data : [data];
-      candidates.forEach((entry) => {
-        if (entry?.['@type'] === 'Product') ldProduct = entry;
-      });
-    } catch {
-      // ignore
-    }
+  const dom = extractDomSignals(doc);
+  const ssr = extractSsrSignals(doc, itemId, {
+    sellerId: dom.sellerId,
+    sellerName: dom.sellerName
   });
+
+  const item = ssr?.item || {};
+  const user = ssr?.user || {};
+  const pricing = ssr?.pricing || {};
+  const ld = dom.ldProduct;
 
   const domTitle = readTitle(doc);
-  const ssrTitle = ssr?.title || '';
-  const title = domTitle || ssrTitle || ldProduct?.name || doc.title.split('|')[0].trim();
+  const ssrTitle = pick(item, 'title');
+  const title = domTitle || ssrTitle || ld?.name || doc.title.split('|')[0].trim();
 
-  const priceEl = doc.querySelector('[data-testid="item-price"]');
   const price =
-    parseMoney(ssr?.price ?? ssr?.price_numeric) ??
-    parseMoney(priceEl?.textContent) ??
-    parseMoney(ldProduct?.offers?.price);
+    parseMoney(pick(item, 'price', 'price_numeric', 'priceNumeric')) ??
+    dom.price ??
+    parseMoney(ld?.offers?.price);
 
-  const totalPriceEl = doc.querySelector('[data-testid="item-total-price"], [aria-label*="Protection acheteurs"]');
   const totalPrice =
-    parseMoney(ssr?.total_item_price) ??
-    parseMoney(totalPriceEl?.textContent);
-  const serviceFee = parseMoney(ssr?.service_fee);
+    parseMoney(pick(item, 'total_item_price', 'totalItemPrice')) ??
+    parseMoney(pick(pricing, 'total_item_price', 'totalItemPrice')) ??
+    dom.totalPrice;
 
-  const descEl = getDescEl(doc);
-  const domDesc = readCleanText(descEl);
-  const ssrDesc = String(ssr?.description || '').trim();
-  const description = domDesc || ssrDesc || String(ldProduct?.description || '').trim();
+  let serviceFee =
+    parseMoney(pick(item, 'service_fee', 'serviceFee')) ??
+    parseMoney(pick(pricing, 'service_fee', 'serviceFee'));
 
+  if (serviceFee == null && price != null && totalPrice != null && totalPrice > price) {
+    serviceFee = Number((totalPrice - price).toFixed(2));
+  }
+
+  const shippingMin =
+    parseMoney(pick(item, 'shipping_price', 'shippingPrice', 'lowest_shipping_price', 'lowestShippingPrice')) ??
+    parseMoney(pick(pricing, 'shipping_price', 'shippingPrice', 'lowest_shipping_price', 'lowestShippingPrice')) ??
+    dom.shippingMin;
+
+  const discountedPrice =
+    parseMoney(pick(item, 'price_with_discount', 'priceWithDiscount')) ??
+    parseMoney(pick(pricing, 'price_with_discount', 'priceWithDiscount'));
+
+  const bundleDiscount =
+    formatBundleDiscounts(pick(item, 'bundle_discounts', 'bundleDiscounts') || pick(pricing, 'bundle_discounts', 'bundleDiscounts')) ||
+    dom.bundleDiscount;
+
+  const domDesc = readCleanText(getDescEl(doc));
+  const ssrDesc = String(pick(item, 'description') || '').trim();
+  const description = domDesc || ssrDesc || String(ld?.description || '').trim();
+
+  // Caractéristiques fusionnées (SSR + JSON-LD + DOM)
   const specs = {};
-  const ssrBrand = typeof ssr?.brand === 'object' ? ssr.brand?.title : ssr?.brand_title || ssr?.brand;
-  const ssrSize = typeof ssr?.size === 'object' ? ssr.size?.title : ssr?.size_title || ssr?.size;
-  const ssrColors = [ssr?.color1, ssr?.color2].filter(Boolean).join(', ');
+  const ssrBrand = typeof item.brand === 'object' ? item.brand?.title : pick(item, 'brand_title', 'brandTitle', 'brand');
+  const ssrSize = typeof item.size === 'object' ? item.size?.title : pick(item, 'size_title', 'sizeTitle', 'size');
+  const ssrColors = [item.color1, item.color2].filter(Boolean).join(', ');
+  const favCount = pick(item, 'favourite_count', 'favouriteCount') ?? dom.favouritesCount;
+  const viewCount = pick(item, 'view_count', 'viewCount');
 
-  if (ssrBrand || ldProduct?.brand?.name) specs['Marque'] = ssrBrand || ldProduct.brand.name;
+  if (ssrBrand || ld?.brand?.name) specs['Marque'] = ssrBrand || ld.brand.name;
   if (ssrSize) specs['Taille'] = ssrSize;
-  if (ssr?.status) specs['Etat'] = ssr.status;
-  if (ssrColors || ldProduct?.color) specs['Couleur'] = ssrColors || ldProduct.color;
-  if (ssr?.view_count != null) specs['Vues'] = String(ssr.view_count);
-  if (ssr?.favourite_count != null) specs['Favoris'] = String(ssr.favourite_count);
+  if (item.status) specs['Etat'] = item.status;
+  if (ssrColors || ld?.color) specs['Couleur'] = ssrColors || ld.color;
+  if (favCount != null) specs['Favoris'] = String(favCount);
+  if (viewCount != null) specs['Vues'] = String(viewCount);
+  if (pick(item, 'is_promoted', 'isPromoted', 'promoted')) specs['Mise en avant'] = 'Booste';
+  if (pick(item, 'is_reserved', 'isReserved')) specs['Disponibilite'] = 'Reserve';
+  if (pick(item, 'is_closed', 'isClosed')) specs['Disponibilite'] = 'Vendu / Cloture';
 
-  doc.querySelectorAll('.details-list__item, [data-testid^="item-attributes-"]').forEach((row) => {
-    if (row.querySelector('a[href*="/messages"], [data-testid*="buy"], [data-testid*="offer"], [data-testid*="message"]')) {
-      return;
-    }
-    const texts = Array.from(row.querySelectorAll('.details-list__item-title, .details-list__item-value, span, p, a'))
-      .filter((el) => !el.closest('button, [role="button"]'))
-      .map((el) => el.textContent.trim())
-      .filter(Boolean);
-    const unique = [...new Set(texts)];
-    if (unique.length >= 2) {
-      const k = unique[0].replace(/:$/, '').trim();
-      const v = unique[unique.length - 1].trim();
-      if (
-        k &&
-        v &&
-        k !== v &&
-        k.length < 40 &&
-        v.length < 80 &&
-        !IGNORED_SPEC_KEYS_RE.test(k) &&
-        !IGNORED_SPEC_VALS_RE.test(v) &&
-        !specs[k]
-      ) {
-        specs[k] = v;
-      }
-    }
-  });
+  for (const [k, v] of Object.entries(dom.specs)) {
+    if (!specs[k]) specs[k] = v;
+  }
 
-  const breadcrumbs = Array.from(doc.querySelectorAll('nav[aria-label*="breadcrumb"] a, ul.breadcrumbs a, [data-testid="breadcrumbs"] a'))
-    .map((a) => a.textContent.trim())
-    .filter((t) => t && !/^accueil$/i.test(t));
+  const ldCondition = ld?.offers?.itemCondition?.split('/').pop() || null;
+  const ldAvailability = ld?.offers?.availability?.split('/').pop() || null;
+  if (ldCondition && !specs['Etat'] && !specs['État']) specs['Etat (schema)'] = ldCondition;
+  if (ldAvailability === 'SoldOut' && !specs['Disponibilite']) specs['Disponibilite'] = 'Vendu';
+
   const categoryName =
-    ssr?.catalog_title ||
-    ssr?.catalog?.title ||
-    breadcrumbs.slice(-2).join('_') ||
+    pick(item, 'catalog_title', 'catalogTitle') ||
+    item.catalog?.title ||
+    dom.breadcrumbs.slice(-2).join('_') ||
     specs['Marque'] ||
     'Articles';
 
-  // Vendeur (SSR puis fallback DOM)
-  const user = ssr?.user || {};
-  const sellerName =
-    user.login ||
-    doc.querySelector('[data-testid="item-owner-username"]')?.textContent?.trim() ||
-    doc.querySelector('a[href^="/member/"] h4, a[href^="/member/"] span')?.textContent?.trim() ||
+  // Vendeur fusionné (SSR + DOM)
+  const sellerName = pick(user, 'login', 'username') || dom.sellerName;
+  const sellerId = pick(user, 'id', 'user_id', 'userId') || dom.sellerId;
+  const sellerProfileUrl =
+    cleanVintedUrl(pick(user, 'profile_url', 'profileUrl') || dom.sellerProfileUrl || (sellerId ? `https://www.vinted.fr/member/${sellerId}` : '')) ||
     null;
 
-  let sellerNote = null;
-  if (typeof user.feedback_reputation === 'number') {
-    const score = user.feedback_reputation <= 1 ? user.feedback_reputation * 5 : user.feedback_reputation;
+  let sellerNote = dom.sellerNote;
+  const ssrRep = pick(user, 'feedback_reputation', 'feedbackReputation', 'rating');
+  if (typeof ssrRep === 'number' && ssrRep > 0) {
+    const score = ssrRep <= 1 ? ssrRep * 5 : ssrRep;
     sellerNote = `${score.toFixed(1)}/5`;
   }
 
-  // Photos HD (SSR puis JSON-LD puis galerie DOM)
+  const sellerReviews = pick(user, 'feedback_count', 'feedbackCount', 'reviews') ?? dom.sellerReviews;
+  const isPro = Boolean(pick(user, 'business', 'is_business', 'isBusiness')) || dom.isPro;
+  const lastSeen =
+    formatDateIso(pick(user, 'last_loged_on_ts', 'lastLogedOnTs', 'last_seen_at')) ||
+    dom.lastSeen;
+
+  const ssrBadges = Array.isArray(user.badges) ? user.badges.map((b) => (typeof b === 'string' ? b : b?.title || b?.code)).filter(Boolean) : [];
+  const badges = [...new Set([...dom.badges, ...ssrBadges])];
+
+  // Photos HD (SSR snake_case/camelCase + JSON-LD + galerie DOM)
   const photoSet = new Set();
-  if (Array.isArray(ssr?.photos)) {
-    ssr.photos.forEach((p) => {
-      const clean = normalizeVintedPhotoUrl(p?.full_size_url || p?.high_resolution?.url || p?.url);
+  if (Array.isArray(item.photos)) {
+    item.photos.forEach((p) => {
+      const clean = normalizeVintedPhotoUrl(
+        pick(p, 'full_size_url', 'fullSizeUrl', 'url') || p?.high_resolution?.url || p?.highResolution?.url
+      );
       if (clean) photoSet.add(clean);
     });
   }
-  if (ldProduct?.image) {
-    const ldImgs = Array.isArray(ldProduct.image) ? ldProduct.image : [ldProduct.image];
-    ldImgs.forEach((u) => {
+  if (ld?.image) {
+    (Array.isArray(ld.image) ? ld.image : [ld.image]).forEach((u) => {
       const clean = normalizeVintedPhotoUrl(u);
       if (clean) photoSet.add(clean);
     });
   }
-  doc
-    .querySelectorAll('[data-testid^="item-photo"] img[src*="vinted.net"], .item-photos img[src*="vinted.net"], figure img[src*="vinted.net"]')
-    .forEach((img) => {
-      if (img.closest('[data-testid="grid-item"], .feed-grid__item')) return;
-      const clean = normalizeVintedPhotoUrl(img.currentSrc || img.src);
-      if (clean) photoSet.add(clean);
-    });
+  dom.photoUrls.forEach((u) => photoSet.add(u));
 
   if (!title && !description && photoSet.size === 0) return null;
 
   const priceInsights = {};
-  if (totalPrice != null && totalPrice !== price) {
-    priceInsights.prix_protection_incluse_eur = totalPrice;
-  }
-  if (serviceFee != null) {
-    priceInsights.frais_protection_eur = serviceFee;
-  }
+  if (totalPrice != null && totalPrice !== price) priceInsights.prix_protection_incluse_eur = totalPrice;
+  if (serviceFee != null && serviceFee > 0) priceInsights.frais_protection_eur = serviceFee;
+  if (shippingMin != null) priceInsights.frais_port_min_eur = shippingMin;
+  if (discountedPrice != null && discountedPrice !== price) priceInsights.prix_remise_eur = discountedPrice;
+  if (bundleDiscount) priceInsights.reduction_lots = bundleDiscount;
 
-  // Pré-remplissage bilingue si SSR et DOM diffèrent déjà
-  const ssrOrigDesc = ssr?.original_description || ssr?.description_original || null;
-  const ssrOrigTitle = ssr?.original_title || ssr?.title_original || null;
+  const usefulLinks = {};
+  if (sellerProfileUrl) usefulLinks['Profil vendeur'] = sellerProfileUrl;
+
+  const ssrOrigDesc = pick(item, 'original_description', 'originalDescription', 'description_original') || null;
+  const ssrOrigTitle = pick(item, 'original_title', 'originalTitle', 'title_original') || null;
+  const ssrLang = pick(item, 'original_language', 'originalLanguage', 'source_language', 'sourceLanguage', 'language') || null;
+
   let textes = {
-    langue_source: ssr?.original_language || ssr?.source_language || ssr?.language || null,
+    langue_source: ssrLang,
     est_traduit: false,
     titre_original: ssrOrigTitle,
     titre_traduit: null,
@@ -571,7 +350,7 @@ function extractVintedFromDoc(doc, adUrl, itemId) {
 
   if (hasDistinctPair(ssrOrigDesc, domDesc)) {
     textes = {
-      langue_source: textes.langue_source,
+      langue_source: ssrLang || detectLanguageHint(`${ssrOrigTitle || ''} ${ssrOrigDesc}`),
       est_traduit: true,
       titre_original: ssrOrigTitle || ssrTitle || null,
       titre_traduit: domTitle || null,
@@ -581,7 +360,7 @@ function extractVintedFromDoc(doc, adUrl, itemId) {
     };
   } else if (hasDistinctPair(ssrDesc, domDesc)) {
     textes = {
-      langue_source: textes.langue_source,
+      langue_source: ssrLang || detectLanguageHint(`${ssrTitle || ''} ${ssrDesc}`),
       est_traduit: true,
       titre_original: ssrTitle || null,
       titre_traduit: domTitle || null,
@@ -603,29 +382,34 @@ function extractVintedFromDoc(doc, adUrl, itemId) {
     exporte_le: new Date().toISOString(),
     source_extraction: ssr ? 'vinted_ssr_plus_dom' : 'vinted_dom_fallback',
     categorie: {
-      id: ssr?.catalog_id || null,
+      id: pick(item, 'catalog_id', 'catalogId') || null,
       nom: categoryName,
       slug: null
     },
     titre: title || 'Article Vinted',
     prix_eur: price,
+    devise: ld?.offers?.priceCurrency || item.price?.currencyCode || item.price?.currency_code || 'EUR',
     indicateurs_prix: priceInsights,
-    date_publication: formatDateIso(ssr?.created_at_ts || ssr?.created_at),
-    derniere_maj: formatDateIso(ssr?.updated_at_ts || ssr?.updated_at),
+    date_publication: formatDateIso(pick(item, 'created_at_ts', 'createdAtTs', 'created_at', 'createdAt')),
+    derniere_maj: formatDateIso(pick(item, 'updated_at_ts', 'updatedAtTs', 'updated_at', 'updatedAt')),
     localisation: {
-      ville: user.city || ssr?.city || specs['Emplacement'] || null,
+      ville: pick(user, 'city') || pick(item, 'city') || dom.ville || specs['Emplacement'] || null,
       code_postal: null,
-      departement: user.country_title || ssr?.country || null,
-      region: null
+      departement: null,
+      pays: pick(user, 'country_title', 'countryTitle') || pick(item, 'country') || dom.pays || null
     },
     vendeur: {
+      id: sellerId ? String(sellerId) : null,
       nom: sellerName,
-      type: user.business ? 'Professionnel' : 'Particulier',
+      type: isPro ? 'Professionnel' : 'Particulier',
       note: sellerNote,
-      nb_avis: user.feedback_count ?? null
+      nb_avis: sellerReviews != null ? Number(sellerReviews) : null,
+      derniere_connexion: lastSeen,
+      badges,
+      profil_url: sellerProfileUrl
     },
     caracteristiques: specs,
-    liens_utiles: {},
+    liens_utiles: usefulLinks,
     historique_autoviza: null,
     textes,
     description,
@@ -680,11 +464,16 @@ export const vintedAdapter = {
 
     if (isCurrentItemPage && !alreadyBilingual) {
       const live = await captureLiveBilingualTexts(onStatus);
-      const sourceLang = ad.textes?.langue_source || null;
 
       if (live.hasBoth) {
+        const origFull = `${live.original.title || ''} ${live.original.desc || ''}`;
+        const detectedLang =
+          ad.textes?.langue_source ||
+          (live.original.lang && !/^fr(-|$)/i.test(live.original.lang) ? live.original.lang : null) ||
+          detectLanguageHint(origFull);
+
         ad.textes = {
-          langue_source: sourceLang,
+          langue_source: detectedLang,
           est_traduit: true,
           titre_original: live.original.title || ad.textes?.titre_original || ad.titre,
           titre_traduit: live.translated.title || ad.textes?.titre_traduit || ad.titre,
@@ -699,7 +488,7 @@ export const vintedAdapter = {
         const keptDesc = live.before?.desc || ad.description || null;
         const keptTitle = live.before?.title || ad.titre || null;
         ad.textes = {
-          langue_source: sourceLang,
+          langue_source: ad.textes?.langue_source || null,
           est_traduit: viewingTrad,
           titre_original: viewingTrad ? null : keptTitle,
           titre_traduit: viewingTrad ? keptTitle : null,
@@ -707,6 +496,8 @@ export const vintedAdapter = {
           description_traduite: viewingTrad ? keptDesc : null,
           source_traduction: 'toggle_sans_changement'
         };
+      } else if (!ad.textes.langue_source) {
+        ad.textes.langue_source = detectLanguageHint(`${ad.titre} ${ad.description}`);
       }
     } else if (!isCurrentItemPage && !alreadyBilingual && ad.textes) {
       ad.textes.source_traduction = 'hors_fiche';

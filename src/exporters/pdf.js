@@ -74,26 +74,35 @@ export async function exportPdf(ad, onStatus) {
     y += 1;
   }
 
-  // --- Sous-infos (Lieu, Vendeur + Note Vinted, Date) ---
+  // --- Sous-infos (Lieu, Vendeur + Note/Badges, Date) ---
   doc.setTextColor(80, 80, 80);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   const locParts = [
-    ad.localisation?.ville,
-    ad.localisation?.code_postal,
-    ad.localisation?.departement
-  ].filter(Boolean);
+    ...new Set(
+      [
+        ad.localisation?.ville,
+        ad.localisation?.code_postal,
+        ad.localisation?.departement,
+        ad.localisation?.pays
+      ].filter(Boolean)
+    )
+  ];
 
   const sellerExtra = [
     ad.vendeur?.nom,
     ad.vendeur?.note ? `Note ${ad.vendeur.note}` : null,
-    ad.vendeur?.nb_avis != null ? `${ad.vendeur.nb_avis} avis` : null
+    ad.vendeur?.nb_avis != null ? `${ad.vendeur.nb_avis} avis` : null,
+    ad.vendeur?.derniere_connexion || null,
+    Array.isArray(ad.vendeur?.badges) && ad.vendeur.badges.length
+      ? ad.vendeur.badges.join(', ')
+      : null
   ]
     .filter(Boolean)
     .join(', ');
 
   const metaLine = [
-    locParts.length ? `Lieu : ${locParts.join(' ')}` : null,
+    locParts.length ? `Lieu : ${locParts.join(', ')}` : null,
     `Vendeur : ${ad.vendeur?.type || 'Particulier'}${sellerExtra ? ` (${sellerExtra})` : ''}`,
     ad.date_publication ? `Publiee : ${ad.date_publication.slice(0, 16).replace('T', ' ')}` : null
   ]
@@ -108,11 +117,15 @@ export async function exportPdf(ad, onStatus) {
   const pi = ad.indicateurs_prix || {};
   const priceInsightParts = [
     pi.prix_protection_incluse_eur != null
-      ? `Total avec protection acheteur : ${formatEur(pi.prix_protection_incluse_eur)}`
+      ? `Total protection incluse : ${formatEur(pi.prix_protection_incluse_eur)}`
       : null,
     pi.frais_protection_eur != null
       ? `Frais protection : ${formatEur(pi.frais_protection_eur)}`
       : null,
+    pi.frais_port_min_eur != null
+      ? `Livraison des : ${formatEur(pi.frais_port_min_eur)}`
+      : null,
+    pi.reduction_lots ? `Lots : ${pi.reduction_lots}` : null,
     pi.ancien_prix_eur ? `Ancien prix : ${formatEur(pi.ancien_prix_eur)}` : null,
     pi.estimation_min_eur && pi.estimation_max_eur
       ? `Estimation LBC : ${pi.estimation_min_eur} - ${pi.estimation_max_eur} EUR`
@@ -339,7 +352,7 @@ export async function exportPdf(ad, onStatus) {
   if (hasBothDesc) {
     drawTextSection(
       'Description originale',
-      tx.langue_source || 'texte source',
+      tx.langue_source ? tx.langue_source.toUpperCase() : 'texte source',
       origDesc,
       null,
       [240, 249, 250],
@@ -356,7 +369,7 @@ export async function exportPdf(ad, onStatus) {
   } else if (tx && tradDesc && !origDesc) {
     drawTextSection(
       'Description (traduction Vinted)',
-      tx.langue_source || 'auto',
+      tx.langue_source ? tx.langue_source.toUpperCase() : 'auto',
       tradDesc,
       'Texte original non recupere (ouvre la fiche produit ou verifie le bouton Voir l original).',
       [248, 250, 252],
@@ -367,7 +380,14 @@ export async function exportPdf(ad, onStatus) {
       tx.source_traduction === 'hors_fiche'
         ? 'Export depuis la grille : ouvre la fiche pour activer la bascule original/traduction.'
         : 'Aucune traduction distincte detectee (article deja en francais ou bascule absente).';
-    drawTextSection('Description originale', tx.langue_source || null, origDesc, hint, null, [20, 20, 20]);
+    drawTextSection(
+      'Description originale',
+      tx.langue_source ? tx.langue_source.toUpperCase() : null,
+      origDesc,
+      hint,
+      null,
+      [20, 20, 20]
+    );
   } else {
     ensureSpace(16);
     doc.setTextColor(20, 20, 20);

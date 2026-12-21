@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LBC Universal Exporter (PDF + JSON par catégorie)
 // @namespace    https://www.leboncoin.fr/
-// @version      2.1.1
+// @version      2.1.2
 // @description  Exporte les annonces Leboncoin et Vinted en PDF (fiche + historique + description + photos HD) et/ou JSON, rangés par site, catégorie et date.
 // @updateURL    https://raw.githubusercontent.com/R-Stiti/LBC-scraper/main/dist/lbc-universal-exporter.user.js
 // @downloadURL  https://raw.githubusercontent.com/R-Stiti/LBC-scraper/main/dist/lbc-universal-exporter.user.js
@@ -535,16 +535,19 @@
     }
   };
 
-  // src/adapters/vinted.js
-  var SHOW_ORIGINAL_RE = /(?:montrer|voir|afficher)\s+(?:le\s+texte\s+|la\s+version\s+|l['’])?original|texte\s+original|version\s+originale|d['’]origine|(?:see|show|view)\s+original/i;
-  var SHOW_TRANSLATION_RE = /(?:montrer|voir|afficher)\s+la\s+traduction|\b(?:traduire|translate)\b|(?:see|show|view)\s+translation/i;
-  var TRANSLATED_BY_RE = /traduit(?:e)?\s+par|translated\s+by/i;
-  var EXPAND_DESC_RE = /^(?:plus|voir plus|lire la suite|afficher plus|more|read more|\.{3}\s*plus)$/i;
+  // src/adapters/vintedParsers.js
   var IGNORED_SPEC_KEYS_RE = /^(?:acheter|message|envoyer un message|faire une offre|favoris|partager|signaler|protection acheteurs|frais de port|en savoir plus|paiement|livraison|suivre|contacter|voir le profil)$/i;
   var IGNORED_SPEC_VALS_RE = /^(?:acheter|message|faire une offre|suivre|voir plus|plus|moins)$/i;
-  function sleep(ms) {
-    return new Promise((r) => setTimeout(r, ms));
-  }
+  var LANG_STOPWORDS = {
+    it: /\b(?:con|per|del|della|delle|degli|tutti|tutte|anche|molto|usato|nuovo|spedizione|prezzo|trattabile|senza|pacco|buon|perfetto|ottimo|taglia|colore|condizioni|mai|indossato|scrivimi|funzionante|regalo|inclusi)\b/gi,
+    es: /\b(?:con|para|del|muy|usado|nuevo|envio|precio|negociable|sin|buen|estado|perfecto|talla|color|nunca|puesto|escribeme|funciona|regalo|incluye|gracias)\b/gi,
+    de: /\b(?:und|mit|fur|der|die|das|sehr|gebraucht|neu|versand|preis|ohne|guter|zustand|perfekt|grosse|farbe|nie|getragen|funktioniert|inklusive|gerne)\b/gi,
+    nl: /\b(?:met|voor|van|een|zeer|gebruikt|nieuw|verzending|prijs|zonder|goede|staat|maat|kleur|nooit|gedragen|werkt|inclusief|stuur|bericht)\b/gi,
+    pl: /\b(?:oraz|dla|bardzo|uzywany|nowy|wysylka|cena|bez|dobry|stan|rozmiar|kolor|nigdy|noszony|dziala|gratis|zapraszam|pytania)\b/gi,
+    pt: /\b(?:com|para|muito|usado|novo|envio|preco|negociavel|sem|bom|estado|perfeito|tamanho|cor|nunca|funciona|oferta|inclui|obrigado)\b/gi,
+    en: /\b(?:with|for|the|very|used|brand|new|shipping|price|without|good|condition|perfect|size|colour|color|never|worn|works|included|message)\b/gi,
+    fr: /\b(?:avec|pour|les|des|une|tres|occasion|neuf|envoi|prix|negociable|sans|bon|etat|parfait|taille|couleur|jamais|porte|fonctionne|offert|merci)\b/gi
+  };
   function cleanVintedUrl(url) {
     try {
       const u = new URL(url);
@@ -565,10 +568,10 @@
     if (val == null) return null;
     if (typeof val === "number") return Number.isFinite(val) ? val : null;
     if (typeof val === "object") {
-      return parseMoney(val.amount ?? val.numeric ?? val.value);
+      return parseMoney(val.amount ?? val.numeric ?? val.value ?? val.price);
     }
-    const cleaned = String(val).replace(/\s/g, "").replace(",", ".");
-    const m = cleaned.match(/(\d+(?:\.\d+)?)/);
+    const cleaned = String(val).replace(/[\u00a0\u202f\s]/g, "").replace(",", ".");
+    const m = cleaned.match(/(\d+(?:\.\d{1,2})?)/);
     return m ? Number(m[1]) : null;
   }
   function formatDateIso(ts) {
@@ -582,9 +585,36 @@
     return Number.isNaN(d.getTime()) ? String(ts) : d.toISOString();
   }
   function normalizeVintedPhotoUrl(url) {
-    if (!url) return null;
+    if (!url || typeof url !== "string") return null;
     if (/avatar|50x50|100x100|icon/i.test(url)) return null;
     return url;
+  }
+  function pick(obj, ...keys) {
+    if (!obj || typeof obj !== "object") return void 0;
+    for (const k of keys) {
+      const v = obj[k];
+      if (v !== void 0 && v !== null && v !== "") return v;
+    }
+    return void 0;
+  }
+  function detectLanguageHint(text) {
+    const clean = String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    if (clean.length < 15) return null;
+    let bestLang = null;
+    let bestScore = 0;
+    let secondScore = 0;
+    for (const [lang, re] of Object.entries(LANG_STOPWORDS)) {
+      const hits = clean.match(re);
+      const score = hits ? hits.length : 0;
+      if (score > bestScore) {
+        secondScore = bestScore;
+        bestScore = score;
+        bestLang = lang;
+      } else if (score > secondScore) {
+        secondScore = score;
+      }
+    }
+    return bestScore >= 2 && bestScore > secondScore ? bestLang : null;
   }
   function readCleanText(el) {
     if (!el) return "";
@@ -599,27 +629,6 @@
   }
   function readTitle(doc) {
     return doc.querySelector('[data-testid="item-page-summary-plugin"] h1')?.textContent?.trim() || doc.querySelector("h1")?.textContent?.trim() || "";
-  }
-  function readCurrentPair(doc) {
-    return {
-      title: readTitle(doc),
-      desc: readCleanText(getDescEl(doc))
-    };
-  }
-  async function expandTruncatedDescription(descEl) {
-    if (!descEl) return false;
-    const scope = descEl.parentElement || descEl;
-    const candidates = scope.querySelectorAll('button, [role="button"]');
-    for (const el of candidates) {
-      if (el.closest('[data-testid="translation-control"]')) continue;
-      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-      if (EXPAND_DESC_RE.test(txt)) {
-        el.click();
-        await sleep(180);
-        return true;
-      }
-    }
-    return false;
   }
   function extractFlightStrings(raw) {
     const out = [];
@@ -638,13 +647,9 @@
       let escaped = false;
       while (i < raw.length) {
         const ch = raw[i];
-        if (escaped) {
-          escaped = false;
-        } else if (ch === "\\") {
-          escaped = true;
-        } else if (ch === '"') {
-          break;
-        }
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') break;
         i++;
       }
       if (i < raw.length && raw[i] === '"') {
@@ -683,10 +688,10 @@
     }
     return null;
   }
-  function findEnclosingObjects(str, pos, maxLevels = 3) {
+  function findEnclosingObjects(str, pos, maxLevels = 2) {
     const results = [];
     let searchFrom = pos;
-    const minPos = Math.max(0, pos - 2e4);
+    const minPos = Math.max(0, pos - 24e3);
     for (let lvl = 0; lvl < maxLevels; lvl++) {
       const braceIdx = str.lastIndexOf("{", searchFrom);
       if (braceIdx === -1 || braceIdx < minPos) break;
@@ -704,7 +709,34 @@
     }
     return results;
   }
-  function extractSsrItemPayload(doc, itemId) {
+  function scanAnchorObjects(fullText, anchors, maxHitsPerAnchor = 6) {
+    const found = [];
+    const seenOffsets = /* @__PURE__ */ new Set();
+    for (const anchor of anchors) {
+      let pos = 0;
+      let hits = 0;
+      while (hits < maxHitsPerAnchor && (pos = fullText.indexOf(anchor, pos)) !== -1) {
+        const braceIdx = fullText.lastIndexOf("{", pos);
+        if (braceIdx !== -1 && !seenOffsets.has(braceIdx)) {
+          seenOffsets.add(braceIdx);
+          found.push(...findEnclosingObjects(fullText, pos, 2));
+        }
+        pos += anchor.length;
+        hits++;
+      }
+    }
+    return found;
+  }
+  function mergeInto(target, src) {
+    if (!src || typeof src !== "object") return;
+    for (const [k, v] of Object.entries(src)) {
+      if (v === void 0 || v === null || v === "") continue;
+      if (target[k] === void 0 || Array.isArray(v) && (!Array.isArray(target[k]) || v.length > target[k].length)) {
+        target[k] = v;
+      }
+    }
+  }
+  function extractSsrSignals(doc, itemId, domHints = {}) {
     const chunks = [];
     doc.querySelectorAll("script").forEach((s) => {
       if (s.type === "application/ld+json") return;
@@ -712,49 +744,283 @@
       if (!raw) return;
       if (raw.includes("__next_f.push")) {
         chunks.push(...extractFlightStrings(raw));
-      } else if (raw.includes(String(itemId)) || raw.includes("feedback_reputation")) {
+      } else if (raw.includes(String(itemId)) || raw.includes("feedback_reputation") || raw.includes("feedbackReputation")) {
         chunks.push(raw);
       }
     });
     if (chunks.length === 0) return null;
     const fullText = chunks.join("\n");
-    const merged = {};
-    const idRe = new RegExp(`"(?:id|item_id)"\\s*:\\s*"?${itemId}"?(?=[,\\s}])`, "g");
-    let m;
-    while ((m = idRe.exec(fullText)) !== null) {
-      const objs = findEnclosingObjects(fullText, m.index, 2);
-      for (const obj of objs) {
-        const candidate = obj.item && String(obj.item.id) === String(itemId) ? obj.item : String(obj.id) === String(itemId) || String(obj.item_id) === String(itemId) ? obj : null;
-        if (!candidate) continue;
-        const keys = Object.keys(candidate);
-        if (keys.length < 3) continue;
-        for (const k of keys) {
-          const v = candidate[k];
-          if (v !== void 0 && v !== null && v !== "") {
-            if (merged[k] === void 0 || Array.isArray(v) && (!Array.isArray(merged[k]) || v.length > merged[k].length)) {
-              merged[k] = v;
-            }
-          }
-        }
+    const item = {};
+    const itemAnchors = [
+      `"id":${itemId}`,
+      `"id":"${itemId}"`,
+      `"item_id":${itemId}`,
+      `"item_id":"${itemId}"`,
+      `"itemId":${itemId}`,
+      `"itemId":"${itemId}"`
+    ];
+    for (const obj of scanAnchorObjects(fullText, itemAnchors, 8)) {
+      const candidate = obj.item && String(pick(obj.item, "id", "item_id", "itemId")) === String(itemId) ? obj.item : obj.productItem && String(obj.productItem.id) === String(itemId) ? obj.productItem : String(pick(obj, "id", "item_id", "itemId")) === String(itemId) ? obj : null;
+      if (candidate && Object.keys(candidate).length >= 3) {
+        mergeInto(item, candidate);
       }
     }
-    if (!merged.user || !merged.user.login) {
-      const sellerId = merged.user_id || merged.seller_id || merged.user?.id;
-      const userRe = sellerId ? new RegExp(`"id"\\s*:\\s*"?${sellerId}"?(?=[,\\s}])`, "g") : /"feedback_reputation"\s*:/g;
-      let um;
-      while ((um = userRe.exec(fullText)) !== null) {
-        const objs = findEnclosingObjects(fullText, um.index, 2);
-        for (const obj of objs) {
-          const u = obj.user?.login ? obj.user : obj.login ? obj : null;
-          if (u && (u.feedback_reputation != null || u.feedback_count != null || sellerId && String(u.id) === String(sellerId))) {
-            merged.user = { ...merged.user || {}, ...u };
-            break;
-          }
-        }
-        if (merged.user?.login) break;
+    const pricing = {};
+    for (const obj of scanAnchorObjects(fullText, [
+      '"total_item_price"',
+      '"totalItemPrice"',
+      '"service_fee"',
+      '"serviceFee"',
+      '"price_with_discount"',
+      '"priceWithDiscount"',
+      '"shipping_price"',
+      '"shippingPrice"',
+      '"lowest_shipping_price"',
+      '"lowestShippingPrice"',
+      '"bundle_discounts"',
+      '"bundleDiscounts"'
+    ], 5)) {
+      const objId = pick(obj, "id", "item_id", "itemId");
+      if (objId != null && String(objId) !== String(itemId)) continue;
+      mergeInto(pricing, obj);
+    }
+    const sellerId = domHints.sellerId || pick(item, "user_id", "userId", "seller_id", "sellerId") || item.user?.id || item.seller?.id;
+    const sellerNameHint = domHints.sellerName ? normalizeCmp(domHints.sellerName) : null;
+    const user = {};
+    if (item.user && typeof item.user === "object") mergeInto(user, item.user);
+    if (item.seller && typeof item.seller === "object") mergeInto(user, item.seller);
+    const userAnchors = [];
+    if (sellerId) {
+      userAnchors.push(`"id":${sellerId}`, `"id":"${sellerId}"`, `"user_id":${sellerId}`, `"seller_id":${sellerId}`);
+    }
+    if (domHints.sellerName) {
+      userAnchors.push(`"login":"${domHints.sellerName}"`, `"username":"${domHints.sellerName}"`);
+    }
+    userAnchors.push('"feedback_reputation"', '"feedbackReputation"', '"feedback_count"', '"feedbackCount"');
+    for (const obj of scanAnchorObjects(fullText, userAnchors, 6)) {
+      const cand = obj.user || obj.seller || obj;
+      if (!cand || typeof cand !== "object") continue;
+      const candId = pick(cand, "id", "user_id", "userId");
+      const candName = pick(cand, "login", "username");
+      const hasRatingFields = pick(cand, "feedback_reputation", "feedbackReputation", "feedback_count", "feedbackCount", "rating", "reviews") !== void 0;
+      const idMatches = sellerId && candId != null && String(candId) === String(sellerId);
+      const nameMatches = sellerNameHint && candName && normalizeCmp(candName) === sellerNameHint;
+      if (idMatches || nameMatches || !sellerId && !sellerNameHint && candName && hasRatingFields) {
+        mergeInto(user, cand);
       }
     }
-    return Object.keys(merged).length > 0 ? merged : null;
+    if (Object.keys(item).length === 0 && Object.keys(user).length === 0 && Object.keys(pricing).length === 0) {
+      return null;
+    }
+    return { item, user, pricing };
+  }
+  function splitLocation(rawLoc) {
+    if (!rawLoc) return { ville: null, pays: null };
+    const cleaned = String(rawLoc).replace(/\s+/g, " ").trim();
+    if (!cleaned) return { ville: null, pays: null };
+    const parts = cleaned.split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      return { ville: parts[0], pays: parts[parts.length - 1] };
+    }
+    return { ville: cleaned, pays: null };
+  }
+  function findSellerCard(doc, usernameEl, sellerLink) {
+    let node = usernameEl || sellerLink;
+    let best = node?.parentElement || null;
+    for (let i = 0; i < 6 && node && node !== doc.body; i++) {
+      const parent = node.parentElement;
+      if (!parent || parent === doc.body) break;
+      if (parent.querySelector('[data-testid="grid-item"], .feed-grid__item, h1')) break;
+      const h = parent.offsetHeight || 0;
+      if (h > 650) break;
+      best = parent;
+      if (parent.querySelector('.web_ui__Rating__rating, [data-testid="seller-location"]') || parent.tagName === "SECTION") {
+        if (parent.innerText && parent.innerText.length > 40) break;
+      }
+      node = parent;
+    }
+    return best;
+  }
+  function extractDomSignals(doc) {
+    const sidebar = doc.querySelector('[data-testid="item-page-summary-plugin"]')?.closest('aside, section, [class*="sidebar"]') || doc.querySelector("aside") || doc.body;
+    const usernameEl = doc.querySelector('[data-testid="profile-username"]') || doc.querySelector('[data-testid="item-owner-username"]');
+    let sellerLink = usernameEl?.closest('a[href*="/member/"]') || null;
+    if (!sellerLink && usernameEl?.parentElement) {
+      sellerLink = usernameEl.parentElement.closest("div")?.querySelector('a[href*="/member/"]') || null;
+    }
+    if (!sellerLink) {
+      const links = Array.from(doc.querySelectorAll('a[href*="/member/"]')).filter(
+        (a) => !a.closest('header, nav, footer, [data-testid="grid-item"], .feed-grid__item')
+      );
+      sellerLink = links[0] || null;
+    }
+    const sellerProfileUrl = sellerLink?.href ? cleanVintedUrl(sellerLink.href) : null;
+    const sellerId = sellerProfileUrl?.match(/\/member\/(\d+)/)?.[1] || null;
+    const sellerName = usernameEl?.textContent?.trim() || sellerLink?.querySelector("h4, span")?.textContent?.trim() || null;
+    const sellerCard = findSellerCard(doc, usernameEl, sellerLink);
+    const sellerCardText = (sellerCard?.innerText || sellerCard?.textContent || "").trim();
+    let sellerNote = null;
+    let sellerReviews = null;
+    const ratingRoot = sellerCard?.querySelector('.web_ui__Rating__rating, [data-testid*="rating"], [aria-label*="sur 5"], [aria-label*="out of 5"]') || null;
+    if (ratingRoot) {
+      const aria = ratingRoot.getAttribute("aria-label") || ratingRoot.textContent || "";
+      const mScore = aria.match(/(\d(?:[.,]\d)?)\s*(?:sur|out of|\/)\s*5/i);
+      if (mScore) {
+        sellerNote = `${Number(mScore[1].replace(",", ".")).toFixed(1)}/5`;
+      } else {
+        const fullStars = ratingRoot.querySelectorAll(".web_ui__Rating__full").length;
+        const halfStars = ratingRoot.querySelectorAll(".web_ui__Rating__half").length;
+        if (fullStars > 0 || halfStars > 0) {
+          sellerNote = `${(fullStars + halfStars * 0.5).toFixed(1)}/5`;
+        }
+      }
+      const labelEl = ratingRoot.querySelector(".web_ui__Rating__label") || ratingRoot.nextElementSibling;
+      const mCount = (labelEl?.textContent || "").match(/(\d+)/);
+      if (mCount) sellerReviews = Number(mCount[1]);
+    }
+    if (sellerReviews == null && sellerCardText) {
+      const mRev = sellerCardText.match(/(\d+)\s*(?:avis|évaluations|evaluations|reviews)/i);
+      if (mRev) sellerReviews = Number(mRev[1]);
+    }
+    const locRaw = doc.querySelector('[data-testid="seller-location"]')?.textContent?.trim() || doc.querySelector('[data-testid="item-attributes-location"]')?.textContent?.trim() || null;
+    let { ville, pays } = splitLocation(locRaw);
+    if (!ville && sellerCardText) {
+      const mLoc = sellerCardText.match(
+        /([A-ZÀ-Ÿ][A-Za-zÀ-ÿ' -]{1,35}),\s*(France|Italie|Italia|Espagne|España|Allemagne|Deutschland|Belgique|België|Pays-Bas|Nederland|Portugal|Pologne|Polska|Autriche|Luxembourg|Irlande|Royaume-Uni|Suède|Danemark|Finlande|Grèce|Roumanie|Croatie|Hongrie|Slovaquie|Tchéquie|Lituanie)/i
+      );
+      if (mLoc) {
+        ville = mLoc[1].trim();
+        pays = mLoc[2].trim();
+      }
+    }
+    const isPro = /\b(?:Pro|Professionnel|Vendeur professionnel|Business)\b/i.test(sellerCardText);
+    const lastSeenMatch = sellerCardText.match(/(?:Vu(?:e)?|Connecté(?:e)?|Dernière connexion|Last seen)\s*[^\n·|•]{2,40}/i);
+    const lastSeen = lastSeenMatch ? lastSeenMatch[0].trim() : null;
+    const badgePatterns = [
+      { re: /envoi rapide|speedy shipping/i, label: "Envoi rapide" },
+      { re: /vendeur fr[eé]quent|frequent uploads/i, label: "Vendeur frequent" },
+      { re: /r[eé]ponse rapide|fast responder/i, label: "Reponse rapide" },
+      { re: /membre v[eé]rifi[eé]|verified/i, label: "Verifie" }
+    ];
+    const badges = badgePatterns.filter((b) => b.re.test(sellerCardText)).map((b) => b.label);
+    const priceEl = doc.querySelector('[data-testid="item-price"]');
+    const price = parseMoney(priceEl?.textContent);
+    const sidebarText = (sidebar?.innerText || sidebar?.textContent || "").trim();
+    const totalPriceEl = doc.querySelector(
+      '[data-testid="item-total-price"], [aria-label*="Protection acheteurs"], [aria-label*="Buyer Protection"]'
+    );
+    let totalPrice = parseMoney(totalPriceEl?.textContent);
+    if (totalPrice == null && sidebarText) {
+      const mProt = sidebarText.match(/(\d+[.,]\d{2})\s*€[^\n]{0,35}(?:Protection acheteurs|Buyer Protection|incl)/i) || sidebarText.match(/(?:Protection acheteurs|Buyer Protection)[^\n]{0,35}(\d+[.,]\d{2})\s*€/i);
+      if (mProt) totalPrice = parseMoney(mProt[1]);
+    }
+    let shippingMin = null;
+    const shipEl = doc.querySelector('[data-testid*="shipping-price"], [data-testid="item-shipping-banner-price"], [data-testid*="shipping"]');
+    if (shipEl) {
+      const mShip = (shipEl.textContent || "").match(/(\d+[.,]\d{2})\s*€/);
+      if (mShip) shippingMin = parseMoney(mShip[1]);
+    }
+    if (shippingMin == null && sidebarText) {
+      const mShipTxt = sidebarText.match(/(?:Envoi|Livraison|Frais de port|Shipping)[^\n€]{0,45}?(\d+[.,]\d{2})\s*€/i);
+      if (mShipTxt) shippingMin = parseMoney(mShipTxt[1]);
+    }
+    let bundleDiscount = null;
+    const bundleEl = doc.querySelector('[data-testid*="bundle"]');
+    const bundleTxt = (bundleEl?.innerText || bundleEl?.textContent || sidebarText).replace(/\s+/g, " ");
+    const mBundle = bundleTxt.match(/(?:R[eé]ductions?\s+sur\s+les\s+lots|Acheter\s+un\s+lot|Bundle\s+discounts?)[^.]{0,50}?(?:jusqu'[aà]\s*-?\d+\s*%|-?\d+\s*%)/i);
+    if (mBundle) bundleDiscount = mBundle[0].trim();
+    let favouritesCount = null;
+    const favEl = doc.querySelector('[data-testid="favourite-count"], [data-testid*="favourite-button"], button[aria-label*="favori"]');
+    const mFav = (favEl?.textContent || "").match(/(\d+)/);
+    if (mFav) favouritesCount = Number(mFav[1]);
+    const specs = {};
+    doc.querySelectorAll('[data-testid^="item-attributes-"], .details-list__item').forEach((row) => {
+      if (row.querySelector('a[href*="/messages"], [data-testid*="buy"], [data-testid*="offer"], [data-testid*="message"]')) {
+        return;
+      }
+      const texts = Array.from(row.querySelectorAll(".details-list__item-title, .details-list__item-value, [itemprop], span, p, a")).filter((el) => !el.closest('button, [role="button"]')).map((el) => el.textContent.trim()).filter(Boolean);
+      const unique = [...new Set(texts)];
+      if (unique.length >= 2) {
+        const k = unique[0].replace(/:$/, "").trim();
+        const v = unique[unique.length - 1].trim();
+        if (k && v && k !== v && k.length < 40 && v.length < 80 && !IGNORED_SPEC_KEYS_RE.test(k) && !IGNORED_SPEC_VALS_RE.test(v) && !specs[k]) {
+          specs[k] = v;
+        }
+      }
+    });
+    const breadcrumbs = Array.from(
+      doc.querySelectorAll('nav[aria-label*="breadcrumb"] a, ul.breadcrumbs a, [data-testid="breadcrumbs"] a')
+    ).map((a) => a.textContent.trim()).filter((t) => t && !/^accueil$/i.test(t));
+    let ldProduct = null;
+    doc.querySelectorAll('script[type="application/ld+json"]').forEach((s) => {
+      try {
+        const data = JSON.parse(s.textContent);
+        const list = Array.isArray(data) ? data : [data];
+        list.forEach((entry) => {
+          if (entry?.["@type"] === "Product") ldProduct = entry;
+        });
+      } catch {
+      }
+    });
+    const photoUrls = [];
+    doc.querySelectorAll('[data-testid^="item-photo"] img[src*="vinted.net"], .item-photos img[src*="vinted.net"], figure img[src*="vinted.net"]').forEach((img) => {
+      if (img.closest('[data-testid="grid-item"], .feed-grid__item')) return;
+      const clean = normalizeVintedPhotoUrl(img.currentSrc || img.src);
+      if (clean) photoUrls.push(clean);
+    });
+    return {
+      sellerId,
+      sellerName,
+      sellerProfileUrl,
+      sellerNote,
+      sellerReviews,
+      isPro,
+      lastSeen,
+      badges,
+      ville,
+      pays,
+      price,
+      totalPrice,
+      shippingMin,
+      bundleDiscount,
+      favouritesCount,
+      specs,
+      breadcrumbs,
+      ldProduct,
+      photoUrls
+    };
+  }
+
+  // src/adapters/vinted.js
+  var SHOW_ORIGINAL_RE = /(?:montrer|voir|afficher)\s+(?:le\s+texte\s+|la\s+version\s+|l['’])?original|texte\s+original|version\s+originale|d['’]origine|(?:see|show|view)\s+original/i;
+  var SHOW_TRANSLATION_RE = /(?:montrer|voir|afficher)\s+la\s+traduction|\b(?:traduire|translate)\b|(?:see|show|view)\s+translation/i;
+  var TRANSLATED_BY_RE = /traduit(?:e)?\s+par|translated\s+by/i;
+  var EXPAND_DESC_RE = /^(?:plus|voir plus|lire la suite|afficher plus|more|read more|\.{3}\s*plus)$/i;
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+  function readCurrentPair(doc) {
+    const descEl = getDescEl(doc);
+    return {
+      title: readTitle(doc),
+      desc: readCleanText(descEl),
+      lang: descEl?.getAttribute("lang") || descEl?.closest("[lang]")?.getAttribute("lang") || null
+    };
+  }
+  async function expandTruncatedDescription(descEl) {
+    if (!descEl) return false;
+    const scope = descEl.parentElement || descEl;
+    const candidates = scope.querySelectorAll('button, [role="button"]');
+    for (const el of candidates) {
+      if (el.closest('[data-testid="translation-control"]')) continue;
+      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+      if (EXPAND_DESC_RE.test(txt)) {
+        el.click();
+        await sleep(180);
+        return true;
+      }
+    }
+    return false;
   }
   function classifyToggleLabel(label) {
     if (SHOW_ORIGINAL_RE.test(label)) return "viewing_translated";
@@ -766,8 +1032,7 @@
     const direct = document.querySelector('[data-testid="translation-control"]');
     if (direct) {
       const label = [direct.textContent, direct.getAttribute("aria-label")].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
-      const mode = classifyToggleLabel(label) || "viewing_translated";
-      return { el: direct, mode, label };
+      return { el: direct, mode: classifyToggleLabel(label) || "viewing_translated", label };
     }
     const scopes = [];
     let node = descEl;
@@ -835,14 +1100,7 @@
     }
     const original = toggle.mode === "viewing_translated" ? after : before;
     const translated = toggle.mode === "viewing_translated" ? before : after;
-    return {
-      hasToggle: true,
-      hasBoth: true,
-      mode: toggle.mode,
-      before,
-      original,
-      translated
-    };
+    return { hasToggle: true, hasBoth: true, mode: toggle.mode, before, original, translated };
   }
   async function fetchVintedHtml(url) {
     try {
@@ -870,96 +1128,112 @@
       });
     });
   }
+  function formatBundleDiscounts(rawBundles) {
+    if (!Array.isArray(rawBundles) || rawBundles.length === 0) return null;
+    const parts = rawBundles.map((b) => {
+      const count = pick(b, "minimal_item_count", "minimalItemCount", "count");
+      const pct = pick(b, "fraction", "discount_percentage", "discountPercentage", "percentage");
+      if (count != null && pct != null) {
+        const val = Number(pct) <= 1 ? Math.round(Number(pct) * 100) : Math.round(Number(pct));
+        return `${count}+ art. : -${val}%`;
+      }
+      return null;
+    }).filter(Boolean);
+    return parts.length ? parts.join(", ") : null;
+  }
   function extractVintedFromDoc(doc, adUrl, itemId) {
     const cleanUrl = cleanVintedUrl(adUrl);
-    const ssr = extractSsrItemPayload(doc, itemId);
-    let ldProduct = null;
-    doc.querySelectorAll('script[type="application/ld+json"]').forEach((s) => {
-      try {
-        const data = JSON.parse(s.textContent);
-        const candidates = Array.isArray(data) ? data : [data];
-        candidates.forEach((entry) => {
-          if (entry?.["@type"] === "Product") ldProduct = entry;
-        });
-      } catch {
-      }
+    const dom = extractDomSignals(doc);
+    const ssr = extractSsrSignals(doc, itemId, {
+      sellerId: dom.sellerId,
+      sellerName: dom.sellerName
     });
-    const domTitle = readTitle(doc);
-    const ssrTitle = ssr?.title || "";
-    const title = domTitle || ssrTitle || ldProduct?.name || doc.title.split("|")[0].trim();
-    const priceEl = doc.querySelector('[data-testid="item-price"]');
-    const price = parseMoney(ssr?.price ?? ssr?.price_numeric) ?? parseMoney(priceEl?.textContent) ?? parseMoney(ldProduct?.offers?.price);
-    const totalPriceEl = doc.querySelector('[data-testid="item-total-price"], [aria-label*="Protection acheteurs"]');
-    const totalPrice = parseMoney(ssr?.total_item_price) ?? parseMoney(totalPriceEl?.textContent);
-    const serviceFee = parseMoney(ssr?.service_fee);
-    const descEl = getDescEl(doc);
-    const domDesc = readCleanText(descEl);
-    const ssrDesc = String(ssr?.description || "").trim();
-    const description = domDesc || ssrDesc || String(ldProduct?.description || "").trim();
-    const specs = {};
-    const ssrBrand = typeof ssr?.brand === "object" ? ssr.brand?.title : ssr?.brand_title || ssr?.brand;
-    const ssrSize = typeof ssr?.size === "object" ? ssr.size?.title : ssr?.size_title || ssr?.size;
-    const ssrColors = [ssr?.color1, ssr?.color2].filter(Boolean).join(", ");
-    if (ssrBrand || ldProduct?.brand?.name) specs["Marque"] = ssrBrand || ldProduct.brand.name;
-    if (ssrSize) specs["Taille"] = ssrSize;
-    if (ssr?.status) specs["Etat"] = ssr.status;
-    if (ssrColors || ldProduct?.color) specs["Couleur"] = ssrColors || ldProduct.color;
-    if (ssr?.view_count != null) specs["Vues"] = String(ssr.view_count);
-    if (ssr?.favourite_count != null) specs["Favoris"] = String(ssr.favourite_count);
-    doc.querySelectorAll('.details-list__item, [data-testid^="item-attributes-"]').forEach((row) => {
-      if (row.querySelector('a[href*="/messages"], [data-testid*="buy"], [data-testid*="offer"], [data-testid*="message"]')) {
-        return;
-      }
-      const texts = Array.from(row.querySelectorAll(".details-list__item-title, .details-list__item-value, span, p, a")).filter((el) => !el.closest('button, [role="button"]')).map((el) => el.textContent.trim()).filter(Boolean);
-      const unique = [...new Set(texts)];
-      if (unique.length >= 2) {
-        const k = unique[0].replace(/:$/, "").trim();
-        const v = unique[unique.length - 1].trim();
-        if (k && v && k !== v && k.length < 40 && v.length < 80 && !IGNORED_SPEC_KEYS_RE.test(k) && !IGNORED_SPEC_VALS_RE.test(v) && !specs[k]) {
-          specs[k] = v;
-        }
-      }
-    });
-    const breadcrumbs = Array.from(doc.querySelectorAll('nav[aria-label*="breadcrumb"] a, ul.breadcrumbs a, [data-testid="breadcrumbs"] a')).map((a) => a.textContent.trim()).filter((t) => t && !/^accueil$/i.test(t));
-    const categoryName = ssr?.catalog_title || ssr?.catalog?.title || breadcrumbs.slice(-2).join("_") || specs["Marque"] || "Articles";
+    const item = ssr?.item || {};
     const user = ssr?.user || {};
-    const sellerName = user.login || doc.querySelector('[data-testid="item-owner-username"]')?.textContent?.trim() || doc.querySelector('a[href^="/member/"] h4, a[href^="/member/"] span')?.textContent?.trim() || null;
-    let sellerNote = null;
-    if (typeof user.feedback_reputation === "number") {
-      const score = user.feedback_reputation <= 1 ? user.feedback_reputation * 5 : user.feedback_reputation;
+    const pricing = ssr?.pricing || {};
+    const ld = dom.ldProduct;
+    const domTitle = readTitle(doc);
+    const ssrTitle = pick(item, "title");
+    const title = domTitle || ssrTitle || ld?.name || doc.title.split("|")[0].trim();
+    const price = parseMoney(pick(item, "price", "price_numeric", "priceNumeric")) ?? dom.price ?? parseMoney(ld?.offers?.price);
+    const totalPrice = parseMoney(pick(item, "total_item_price", "totalItemPrice")) ?? parseMoney(pick(pricing, "total_item_price", "totalItemPrice")) ?? dom.totalPrice;
+    let serviceFee = parseMoney(pick(item, "service_fee", "serviceFee")) ?? parseMoney(pick(pricing, "service_fee", "serviceFee"));
+    if (serviceFee == null && price != null && totalPrice != null && totalPrice > price) {
+      serviceFee = Number((totalPrice - price).toFixed(2));
+    }
+    const shippingMin = parseMoney(pick(item, "shipping_price", "shippingPrice", "lowest_shipping_price", "lowestShippingPrice")) ?? parseMoney(pick(pricing, "shipping_price", "shippingPrice", "lowest_shipping_price", "lowestShippingPrice")) ?? dom.shippingMin;
+    const discountedPrice = parseMoney(pick(item, "price_with_discount", "priceWithDiscount")) ?? parseMoney(pick(pricing, "price_with_discount", "priceWithDiscount"));
+    const bundleDiscount = formatBundleDiscounts(pick(item, "bundle_discounts", "bundleDiscounts") || pick(pricing, "bundle_discounts", "bundleDiscounts")) || dom.bundleDiscount;
+    const domDesc = readCleanText(getDescEl(doc));
+    const ssrDesc = String(pick(item, "description") || "").trim();
+    const description = domDesc || ssrDesc || String(ld?.description || "").trim();
+    const specs = {};
+    const ssrBrand = typeof item.brand === "object" ? item.brand?.title : pick(item, "brand_title", "brandTitle", "brand");
+    const ssrSize = typeof item.size === "object" ? item.size?.title : pick(item, "size_title", "sizeTitle", "size");
+    const ssrColors = [item.color1, item.color2].filter(Boolean).join(", ");
+    const favCount = pick(item, "favourite_count", "favouriteCount") ?? dom.favouritesCount;
+    const viewCount = pick(item, "view_count", "viewCount");
+    if (ssrBrand || ld?.brand?.name) specs["Marque"] = ssrBrand || ld.brand.name;
+    if (ssrSize) specs["Taille"] = ssrSize;
+    if (item.status) specs["Etat"] = item.status;
+    if (ssrColors || ld?.color) specs["Couleur"] = ssrColors || ld.color;
+    if (favCount != null) specs["Favoris"] = String(favCount);
+    if (viewCount != null) specs["Vues"] = String(viewCount);
+    if (pick(item, "is_promoted", "isPromoted", "promoted")) specs["Mise en avant"] = "Booste";
+    if (pick(item, "is_reserved", "isReserved")) specs["Disponibilite"] = "Reserve";
+    if (pick(item, "is_closed", "isClosed")) specs["Disponibilite"] = "Vendu / Cloture";
+    for (const [k, v] of Object.entries(dom.specs)) {
+      if (!specs[k]) specs[k] = v;
+    }
+    const ldCondition = ld?.offers?.itemCondition?.split("/").pop() || null;
+    const ldAvailability = ld?.offers?.availability?.split("/").pop() || null;
+    if (ldCondition && !specs["Etat"] && !specs["État"]) specs["Etat (schema)"] = ldCondition;
+    if (ldAvailability === "SoldOut" && !specs["Disponibilite"]) specs["Disponibilite"] = "Vendu";
+    const categoryName = pick(item, "catalog_title", "catalogTitle") || item.catalog?.title || dom.breadcrumbs.slice(-2).join("_") || specs["Marque"] || "Articles";
+    const sellerName = pick(user, "login", "username") || dom.sellerName;
+    const sellerId = pick(user, "id", "user_id", "userId") || dom.sellerId;
+    const sellerProfileUrl = cleanVintedUrl(pick(user, "profile_url", "profileUrl") || dom.sellerProfileUrl || (sellerId ? `https://www.vinted.fr/member/${sellerId}` : "")) || null;
+    let sellerNote = dom.sellerNote;
+    const ssrRep = pick(user, "feedback_reputation", "feedbackReputation", "rating");
+    if (typeof ssrRep === "number" && ssrRep > 0) {
+      const score = ssrRep <= 1 ? ssrRep * 5 : ssrRep;
       sellerNote = `${score.toFixed(1)}/5`;
     }
+    const sellerReviews = pick(user, "feedback_count", "feedbackCount", "reviews") ?? dom.sellerReviews;
+    const isPro = Boolean(pick(user, "business", "is_business", "isBusiness")) || dom.isPro;
+    const lastSeen = formatDateIso(pick(user, "last_loged_on_ts", "lastLogedOnTs", "last_seen_at")) || dom.lastSeen;
+    const ssrBadges = Array.isArray(user.badges) ? user.badges.map((b) => typeof b === "string" ? b : b?.title || b?.code).filter(Boolean) : [];
+    const badges = [.../* @__PURE__ */ new Set([...dom.badges, ...ssrBadges])];
     const photoSet = /* @__PURE__ */ new Set();
-    if (Array.isArray(ssr?.photos)) {
-      ssr.photos.forEach((p) => {
-        const clean = normalizeVintedPhotoUrl(p?.full_size_url || p?.high_resolution?.url || p?.url);
+    if (Array.isArray(item.photos)) {
+      item.photos.forEach((p) => {
+        const clean = normalizeVintedPhotoUrl(
+          pick(p, "full_size_url", "fullSizeUrl", "url") || p?.high_resolution?.url || p?.highResolution?.url
+        );
         if (clean) photoSet.add(clean);
       });
     }
-    if (ldProduct?.image) {
-      const ldImgs = Array.isArray(ldProduct.image) ? ldProduct.image : [ldProduct.image];
-      ldImgs.forEach((u) => {
+    if (ld?.image) {
+      (Array.isArray(ld.image) ? ld.image : [ld.image]).forEach((u) => {
         const clean = normalizeVintedPhotoUrl(u);
         if (clean) photoSet.add(clean);
       });
     }
-    doc.querySelectorAll('[data-testid^="item-photo"] img[src*="vinted.net"], .item-photos img[src*="vinted.net"], figure img[src*="vinted.net"]').forEach((img) => {
-      if (img.closest('[data-testid="grid-item"], .feed-grid__item')) return;
-      const clean = normalizeVintedPhotoUrl(img.currentSrc || img.src);
-      if (clean) photoSet.add(clean);
-    });
+    dom.photoUrls.forEach((u) => photoSet.add(u));
     if (!title && !description && photoSet.size === 0) return null;
     const priceInsights = {};
-    if (totalPrice != null && totalPrice !== price) {
-      priceInsights.prix_protection_incluse_eur = totalPrice;
-    }
-    if (serviceFee != null) {
-      priceInsights.frais_protection_eur = serviceFee;
-    }
-    const ssrOrigDesc = ssr?.original_description || ssr?.description_original || null;
-    const ssrOrigTitle = ssr?.original_title || ssr?.title_original || null;
+    if (totalPrice != null && totalPrice !== price) priceInsights.prix_protection_incluse_eur = totalPrice;
+    if (serviceFee != null && serviceFee > 0) priceInsights.frais_protection_eur = serviceFee;
+    if (shippingMin != null) priceInsights.frais_port_min_eur = shippingMin;
+    if (discountedPrice != null && discountedPrice !== price) priceInsights.prix_remise_eur = discountedPrice;
+    if (bundleDiscount) priceInsights.reduction_lots = bundleDiscount;
+    const usefulLinks = {};
+    if (sellerProfileUrl) usefulLinks["Profil vendeur"] = sellerProfileUrl;
+    const ssrOrigDesc = pick(item, "original_description", "originalDescription", "description_original") || null;
+    const ssrOrigTitle = pick(item, "original_title", "originalTitle", "title_original") || null;
+    const ssrLang = pick(item, "original_language", "originalLanguage", "source_language", "sourceLanguage", "language") || null;
     let textes = {
-      langue_source: ssr?.original_language || ssr?.source_language || ssr?.language || null,
+      langue_source: ssrLang,
       est_traduit: false,
       titre_original: ssrOrigTitle,
       titre_traduit: null,
@@ -969,7 +1243,7 @@
     };
     if (hasDistinctPair(ssrOrigDesc, domDesc)) {
       textes = {
-        langue_source: textes.langue_source,
+        langue_source: ssrLang || detectLanguageHint(`${ssrOrigTitle || ""} ${ssrOrigDesc}`),
         est_traduit: true,
         titre_original: ssrOrigTitle || ssrTitle || null,
         titre_traduit: domTitle || null,
@@ -979,7 +1253,7 @@
       };
     } else if (hasDistinctPair(ssrDesc, domDesc)) {
       textes = {
-        langue_source: textes.langue_source,
+        langue_source: ssrLang || detectLanguageHint(`${ssrTitle || ""} ${ssrDesc}`),
         est_traduit: true,
         titre_original: ssrTitle || null,
         titre_traduit: domTitle || null,
@@ -1000,29 +1274,34 @@
       exporte_le: (/* @__PURE__ */ new Date()).toISOString(),
       source_extraction: ssr ? "vinted_ssr_plus_dom" : "vinted_dom_fallback",
       categorie: {
-        id: ssr?.catalog_id || null,
+        id: pick(item, "catalog_id", "catalogId") || null,
         nom: categoryName,
         slug: null
       },
       titre: title || "Article Vinted",
       prix_eur: price,
+      devise: ld?.offers?.priceCurrency || item.price?.currencyCode || item.price?.currency_code || "EUR",
       indicateurs_prix: priceInsights,
-      date_publication: formatDateIso(ssr?.created_at_ts || ssr?.created_at),
-      derniere_maj: formatDateIso(ssr?.updated_at_ts || ssr?.updated_at),
+      date_publication: formatDateIso(pick(item, "created_at_ts", "createdAtTs", "created_at", "createdAt")),
+      derniere_maj: formatDateIso(pick(item, "updated_at_ts", "updatedAtTs", "updated_at", "updatedAt")),
       localisation: {
-        ville: user.city || ssr?.city || specs["Emplacement"] || null,
+        ville: pick(user, "city") || pick(item, "city") || dom.ville || specs["Emplacement"] || null,
         code_postal: null,
-        departement: user.country_title || ssr?.country || null,
-        region: null
+        departement: null,
+        pays: pick(user, "country_title", "countryTitle") || pick(item, "country") || dom.pays || null
       },
       vendeur: {
+        id: sellerId ? String(sellerId) : null,
         nom: sellerName,
-        type: user.business ? "Professionnel" : "Particulier",
+        type: isPro ? "Professionnel" : "Particulier",
         note: sellerNote,
-        nb_avis: user.feedback_count ?? null
+        nb_avis: sellerReviews != null ? Number(sellerReviews) : null,
+        derniere_connexion: lastSeen,
+        badges,
+        profil_url: sellerProfileUrl
       },
       caracteristiques: specs,
-      liens_utiles: {},
+      liens_utiles: usefulLinks,
       historique_autoviza: null,
       textes,
       description,
@@ -1068,10 +1347,11 @@
       );
       if (isCurrentItemPage && !alreadyBilingual) {
         const live = await captureLiveBilingualTexts(onStatus);
-        const sourceLang = ad.textes?.langue_source || null;
         if (live.hasBoth) {
+          const origFull = `${live.original.title || ""} ${live.original.desc || ""}`;
+          const detectedLang = ad.textes?.langue_source || (live.original.lang && !/^fr(-|$)/i.test(live.original.lang) ? live.original.lang : null) || detectLanguageHint(origFull);
           ad.textes = {
-            langue_source: sourceLang,
+            langue_source: detectedLang,
             est_traduit: true,
             titre_original: live.original.title || ad.textes?.titre_original || ad.titre,
             titre_traduit: live.translated.title || ad.textes?.titre_traduit || ad.titre,
@@ -1086,7 +1366,7 @@
           const keptDesc = live.before?.desc || ad.description || null;
           const keptTitle = live.before?.title || ad.titre || null;
           ad.textes = {
-            langue_source: sourceLang,
+            langue_source: ad.textes?.langue_source || null,
             est_traduit: viewingTrad,
             titre_original: viewingTrad ? null : keptTitle,
             titre_traduit: viewingTrad ? keptTitle : null,
@@ -1094,6 +1374,8 @@
             description_traduite: viewingTrad ? keptDesc : null,
             source_traduction: "toggle_sans_changement"
           };
+        } else if (!ad.textes.langue_source) {
+          ad.textes.langue_source = detectLanguageHint(`${ad.titre} ${ad.description}`);
         }
       } else if (!isCurrentItemPage && !alreadyBilingual && ad.textes) {
         ad.textes.source_traduction = "hors_fiche";
@@ -1316,17 +1598,24 @@
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9.5);
     const locParts = [
-      ad.localisation?.ville,
-      ad.localisation?.code_postal,
-      ad.localisation?.departement
-    ].filter(Boolean);
+      ...new Set(
+        [
+          ad.localisation?.ville,
+          ad.localisation?.code_postal,
+          ad.localisation?.departement,
+          ad.localisation?.pays
+        ].filter(Boolean)
+      )
+    ];
     const sellerExtra = [
       ad.vendeur?.nom,
       ad.vendeur?.note ? `Note ${ad.vendeur.note}` : null,
-      ad.vendeur?.nb_avis != null ? `${ad.vendeur.nb_avis} avis` : null
+      ad.vendeur?.nb_avis != null ? `${ad.vendeur.nb_avis} avis` : null,
+      ad.vendeur?.derniere_connexion || null,
+      Array.isArray(ad.vendeur?.badges) && ad.vendeur.badges.length ? ad.vendeur.badges.join(", ") : null
     ].filter(Boolean).join(", ");
     const metaLine = [
-      locParts.length ? `Lieu : ${locParts.join(" ")}` : null,
+      locParts.length ? `Lieu : ${locParts.join(", ")}` : null,
       `Vendeur : ${ad.vendeur?.type || "Particulier"}${sellerExtra ? ` (${sellerExtra})` : ""}`,
       ad.date_publication ? `Publiee : ${ad.date_publication.slice(0, 16).replace("T", " ")}` : null
     ].filter(Boolean).join("  |  ");
@@ -1335,8 +1624,10 @@
     y += metaLines.length * 4.5 + 1;
     const pi = ad.indicateurs_prix || {};
     const priceInsightParts = [
-      pi.prix_protection_incluse_eur != null ? `Total avec protection acheteur : ${formatEur(pi.prix_protection_incluse_eur)}` : null,
+      pi.prix_protection_incluse_eur != null ? `Total protection incluse : ${formatEur(pi.prix_protection_incluse_eur)}` : null,
       pi.frais_protection_eur != null ? `Frais protection : ${formatEur(pi.frais_protection_eur)}` : null,
+      pi.frais_port_min_eur != null ? `Livraison des : ${formatEur(pi.frais_port_min_eur)}` : null,
+      pi.reduction_lots ? `Lots : ${pi.reduction_lots}` : null,
       pi.ancien_prix_eur ? `Ancien prix : ${formatEur(pi.ancien_prix_eur)}` : null,
       pi.estimation_min_eur && pi.estimation_max_eur ? `Estimation LBC : ${pi.estimation_min_eur} - ${pi.estimation_max_eur} EUR` : null,
       pi.positionnement_prix ? `Positionnement : ${pi.positionnement_prix}` : null
@@ -1529,7 +1820,7 @@
     if (hasBothDesc) {
       drawTextSection(
         "Description originale",
-        tx.langue_source || "texte source",
+        tx.langue_source ? tx.langue_source.toUpperCase() : "texte source",
         origDesc,
         null,
         [240, 249, 250],
@@ -1546,7 +1837,7 @@
     } else if (tx && tradDesc && !origDesc) {
       drawTextSection(
         "Description (traduction Vinted)",
-        tx.langue_source || "auto",
+        tx.langue_source ? tx.langue_source.toUpperCase() : "auto",
         tradDesc,
         "Texte original non recupere (ouvre la fiche produit ou verifie le bouton Voir l original).",
         [248, 250, 252],
@@ -1554,7 +1845,14 @@
       );
     } else if (tx && origDesc) {
       const hint = tx.source_traduction === "hors_fiche" ? "Export depuis la grille : ouvre la fiche pour activer la bascule original/traduction." : "Aucune traduction distincte detectee (article deja en francais ou bascule absente).";
-      drawTextSection("Description originale", tx.langue_source || null, origDesc, hint, null, [20, 20, 20]);
+      drawTextSection(
+        "Description originale",
+        tx.langue_source ? tx.langue_source.toUpperCase() : null,
+        origDesc,
+        hint,
+        null,
+        [20, 20, 20]
+      );
     } else {
       ensureSpace(16);
       doc.setTextColor(20, 20, 20);
