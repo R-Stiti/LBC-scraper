@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         LBC Universal Exporter (PDF + JSON par catégorie)
 // @namespace    https://www.leboncoin.fr/
-// @version      1.2.1
-// @description  Exporte n'importe quelle annonce Leboncoin en PDF (fiche + Autoviza + description + photos HD) et/ou JSON, rangés dans LBC_Exporter/<Catégorie>/.
+// @version      2.0.0
+// @description  Exporte les annonces Leboncoin et Vinted en PDF (fiche + historique + description + photos HD) et/ou JSON, rangés par site, catégorie et date.
 // @updateURL    https://raw.githubusercontent.com/R-Stiti/LBC-scraper/main/dist/lbc-universal-exporter.user.js
 // @downloadURL  https://raw.githubusercontent.com/R-Stiti/LBC-scraper/main/dist/lbc-universal-exporter.user.js
 // @match        https://www.leboncoin.fr/*
+// @match        https://www.vinted.fr/*
 // @require      https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
@@ -13,17 +14,22 @@
 // @connect      www.leboncoin.fr
 // @connect      img.leboncoin.fr
 // @connect      autoviza.fr
+// @connect      www.vinted.fr
+// @connect      vinted.net
+// @connect      images1.vinted.net
+// @connect      images.vinted.net
 // @run-at       document-idle
 // ==/UserScript==
 
 (() => {
   // src/ui/styles.css
-  var styles_default = '.lbc-ai-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px;\n  padding: 6px 10px;\n  margin-top: 6px;\n  background: #fff7f3;\n  border: 1px solid #f5c6ae;\n  border-radius: 8px;\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;\n  font-size: 12px;\n  z-index: 20;\n  position: relative;\n  box-sizing: border-box;\n}\n.lbc-ai-bar--fullpage {\n  padding: 10px 14px;\n  margin: 12px 0;\n  gap: 8px;\n  font-size: 13px;\n}\n.lbc-ai-bar--floating {\n  position: fixed;\n  bottom: 18px;\n  right: 18px;\n  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);\n  z-index: 99999;\n}\n.lbc-ai-label {\n  font-weight: 700;\n  color: #c2410c;\n  margin-right: 4px;\n  user-select: none;\n}\n.lbc-ai-btn {\n  appearance: none;\n  border: 1px solid #ec5a13;\n  background: #ec5a13;\n  color: #ffffff;\n  border-radius: 6px;\n  padding: 4px 10px;\n  font-size: inherit;\n  font-weight: 600;\n  cursor: pointer;\n  transition: background 0.15s ease, opacity 0.15s ease;\n  line-height: 1.3;\n}\n.lbc-ai-btn:hover:not(:disabled) {\n  background: #c94709;\n}\n.lbc-ai-btn--secondary {\n  background: #ffffff;\n  color: #ec5a13;\n}\n.lbc-ai-btn--secondary:hover:not(:disabled) {\n  background: #ffede4;\n}\n.lbc-ai-btn:disabled {\n  opacity: 0.65;\n  cursor: wait;\n}\n.lbc-ai-toast {\n  position: fixed;\n  bottom: 20px;\n  left: 50%;\n  transform: translateX(-50%);\n  background: #1f2937;\n  color: #ffffff;\n  padding: 10px 16px;\n  border-radius: 8px;\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;\n  font-size: 13px;\n  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);\n  z-index: 100000;\n  max-width: 90vw;\n  word-break: break-word;\n}\n.lbc-ai-toast--error {\n  background: #b91c1c;\n}\n';
+  var styles_default = ':root {\n  --ads-primary: #ec5a13;\n  --ads-primary-hover: #c94709;\n  --ads-bg: #fff7f3;\n  --ads-border: #f5c6ae;\n  --ads-label: #c2410c;\n  --ads-secondary-hover: #ffede4;\n}\n\n.lbc-ai-bar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px;\n  padding: 6px 10px;\n  margin-top: 6px;\n  background: var(--ads-bg);\n  border: 1px solid var(--ads-border);\n  border-radius: 8px;\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;\n  font-size: 12px;\n  z-index: 30;\n  position: relative;\n  box-sizing: border-box;\n}\n.lbc-ai-bar--fullpage {\n  padding: 10px 14px;\n  margin: 12px 0;\n  gap: 8px;\n  font-size: 13px;\n}\n.lbc-ai-bar--floating {\n  position: fixed;\n  bottom: 18px;\n  right: 18px;\n  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);\n  z-index: 99999;\n}\n.lbc-ai-label {\n  font-weight: 700;\n  color: var(--ads-label);\n  margin-right: 4px;\n  user-select: none;\n}\n.lbc-ai-btn {\n  appearance: none;\n  border: 1px solid var(--ads-primary);\n  background: var(--ads-primary);\n  color: #ffffff;\n  border-radius: 6px;\n  padding: 4px 10px;\n  font-size: inherit;\n  font-weight: 600;\n  cursor: pointer;\n  transition: background 0.15s ease, opacity 0.15s ease;\n  line-height: 1.3;\n}\n.lbc-ai-btn:hover:not(:disabled) {\n  background: var(--ads-primary-hover);\n}\n.lbc-ai-btn--secondary {\n  background: #ffffff;\n  color: var(--ads-primary);\n}\n.lbc-ai-btn--secondary:hover:not(:disabled) {\n  background: var(--ads-secondary-hover);\n}\n.lbc-ai-btn:disabled {\n  opacity: 0.65;\n  cursor: wait;\n}\n.lbc-ai-toast {\n  position: fixed;\n  bottom: 20px;\n  left: 50%;\n  transform: translateX(-50%);\n  background: #1f2937;\n  color: #ffffff;\n  padding: 10px 16px;\n  border-radius: 8px;\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;\n  font-size: 13px;\n  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);\n  z-index: 100000;\n  max-width: 90vw;\n  word-break: break-word;\n}\n.lbc-ai-toast--error {\n  background: #b91c1c;\n}';
 
   // src/config.js
-  var ROOT_FOLDER = "LBC_Exporter";
+  var ROOT_FOLDER = "Ads_Exporter";
   var AD_URL_REGEX = /\/ad\/([a-z0-9_-]+)\/(\d+)(?:[/?#]|$)/i;
   var LEGACY_AD_REGEX = /\/([a-z0-9_-]+)\/(\d+)\.htm(?:[/?#]|$)/i;
+  var VINTED_ITEM_REGEX = /\/items\/(\d+)(?:-[^/?#]*)?(?:[/?#]|$)/i;
   var MAX_IMG_DIM = 1280;
   var JPEG_QUALITY = 0.82;
   var IMG_CONCURRENCY = 3;
@@ -64,11 +70,23 @@
     }
     return { categorySlug, id };
   }
+  function parseVintedUrl(url) {
+    if (!url) return null;
+    const m = url.match(VINTED_ITEM_REGEX);
+    if (!m) return null;
+    return { id: m[1] };
+  }
   function sanitizePathSegment(str, maxLen = 65) {
     return String(str || "divers").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, maxLen) || "divers";
   }
   function sanitizeForPdf(text) {
-    return String(text ?? "").replace(/€/g, "EUR").replace(/œ/g, "oe").replace(/Œ/g, "OE").replace(/[’‘]/g, "'").replace(/[“”«»]/g, '"').replace(/[–—]/g, "-").replace(/[\u00a0\u202f\u2009]/g, " ").replace(/•/g, "-").replace(/…/g, "...").replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, "").replace(/[ \t]+\n/g, "\n").trim();
+    return String(text ?? "").replace(/\u20AC/g, "EUR").replace(/\u0153/g, "oe").replace(/\u0152/g, "OE").replace(/[\u2019\u2018]/g, "'").replace(/[\u201C\u201D\u00AB\u00BB]/g, '"').replace(/[\u2013\u2014]/g, "-").replace(/[\u00a0\u202f\u2009]/g, " ").replace(/\u2022/g, "-").replace(/\u2026/g, "...").replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, "").replace(/[ \t]+\n/g, "\n").trim();
+  }
+  function formatEur(val) {
+    const num = Number(val);
+    if (Number.isNaN(num)) return String(val);
+    const formatted = Number.isInteger(num) ? num.toLocaleString("fr-FR") : num.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return `${formatted.replace(/\s/g, " ")} EUR`;
   }
   function getLocalDateFolder() {
     const now = /* @__PURE__ */ new Date();
@@ -78,6 +96,8 @@
     return `${yyyy}-${mm}-${dd}`;
   }
   function buildRelativePath(ad, ext) {
+    const siteFolder = sanitizePathSegment(ad.plateforme?.dossier || "Leboncoin", 25);
+    const prefix = sanitizePathSegment(ad.plateforme?.prefixe || "LBC", 12);
     const categoryFolder = sanitizePathSegment(
       ad.categorie?.nom || ad.categorie?.slug || "Autres",
       40
@@ -87,23 +107,31 @@
     let nameParts;
     if (k.brand || k.u_car_brand) {
       nameParts = [
-        "LBC",
+        prefix,
         k.brand || k.u_car_brand,
         k.model || k.u_car_model,
         k.regdate,
-        ad.prix_eur != null ? `${ad.prix_eur}eur` : null,
+        ad.prix_eur != null ? `${Math.round(ad.prix_eur)}eur` : null,
+        ad.id
+      ];
+    } else if (ad.caracteristiques?.Marque) {
+      nameParts = [
+        prefix,
+        ad.caracteristiques.Marque,
+        (ad.titre || "article").split(/\s+/).slice(0, 5).join("_"),
+        ad.prix_eur != null ? `${Math.round(ad.prix_eur)}eur` : null,
         ad.id
       ];
     } else {
       nameParts = [
-        "LBC",
+        prefix,
         (ad.titre || "annonce").split(/\s+/).slice(0, 6).join("_"),
-        ad.prix_eur != null ? `${ad.prix_eur}eur` : null,
+        ad.prix_eur != null ? `${Math.round(ad.prix_eur)}eur` : null,
         ad.id
       ];
     }
     const baseName = sanitizePathSegment(nameParts.filter(Boolean).join("_"), 75);
-    return `${ROOT_FOLDER}/${categoryFolder}/${dateFolder}/${baseName}.${ext}`;
+    return `${ROOT_FOLDER}/${siteFolder}/${categoryFolder}/${dateFolder}/${baseName}.${ext}`;
   }
 
   // src/extractors/nextData.js
@@ -389,6 +417,12 @@
       (u) => u.replace(/rule=ad-(thumb|small|image)/i, "rule=ad-large")
     );
     return {
+      plateforme: {
+        nom: "LEBONCOIN",
+        dossier: "Leboncoin",
+        prefixe: "LBC",
+        couleur_rgb: [236, 90, 19]
+      },
       id: String(raw.list_id || parsedUrl.id || ""),
       url: raw.url || adUrl,
       exporte_le: (/* @__PURE__ */ new Date()).toISOString(),
@@ -459,6 +493,386 @@
       if (domAd) return enrichWithAutoviza(normalizeAd(domAd, adUrl, parsedUrl), onStatus);
     }
     throw new Error("Impossible de lire les données (ouvre l'annonce puis réessaie).");
+  }
+
+  // src/adapters/leboncoin.js
+  var leboncoinAdapter = {
+    id: "leboncoin",
+    matchHost: (host) => /(^|\.)leboncoin\.fr$/i.test(host),
+    theme: {
+      primary: "#ec5a13",
+      primaryHover: "#c94709",
+      bg: "#fff7f3",
+      border: "#f5c6ae",
+      label: "#c2410c",
+      secondaryHover: "#ffede4"
+    },
+    parseUrl: parseAdUrl,
+    loadAdData,
+    findListCards(currentPageAdId) {
+      const results = [];
+      const links = document.querySelectorAll('a[href*="/ad/"], a[href$=".htm"]');
+      links.forEach((link) => {
+        if (link.closest("header, nav, footer")) return;
+        const parsed = parseAdUrl(link.href);
+        if (!parsed || parsed.id === currentPageAdId) return;
+        const card = link.closest('article, [data-qa-id="aditem_container"], [data-test-id="ad"]') || link;
+        if (card.offsetHeight < 80) return;
+        let mountTarget = card;
+        if (card.tagName === "A" && card.parentElement && card.parentElement.children.length === 1) {
+          mountTarget = card.parentElement;
+        }
+        results.push({ id: parsed.id, url: link.href, container: card, mountTarget });
+      });
+      return results;
+    },
+    findFullPageMount() {
+      const h1 = document.querySelector("h1");
+      if (h1 && h1.parentElement) {
+        return { anchor: h1, position: "afterend" };
+      }
+      return null;
+    }
+  };
+
+  // src/adapters/vinted.js
+  function parseMoney(val) {
+    if (val == null) return null;
+    if (typeof val === "number") return Number.isFinite(val) ? val : null;
+    if (typeof val === "object") {
+      return parseMoney(val.amount ?? val.numeric ?? val.value);
+    }
+    const cleaned = String(val).replace(/\s/g, "").replace(",", ".");
+    const m = cleaned.match(/(\d+(?:\.\d+)?)/);
+    return m ? Number(m[1]) : null;
+  }
+  function formatDateIso(ts) {
+    if (!ts) return null;
+    if (typeof ts === "number") {
+      const ms = ts < 1e12 ? ts * 1e3 : ts;
+      const d2 = new Date(ms);
+      return Number.isNaN(d2.getTime()) ? null : d2.toISOString();
+    }
+    const d = new Date(ts);
+    return Number.isNaN(d.getTime()) ? String(ts) : d.toISOString();
+  }
+  function normalizeVintedPhotoUrl(url) {
+    if (!url) return null;
+    if (/avatar|50x50|100x100|icon/i.test(url)) return null;
+    return url;
+  }
+  async function fetchVintedApiItem(itemId) {
+    const apiUrl = `https://www.vinted.fr/api/v2/items/${itemId}`;
+    try {
+      const res = await fetch(apiUrl, {
+        credentials: "include",
+        headers: { Accept: "application/json, text/plain, */*" }
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.item) return json.item;
+      }
+    } catch {
+    }
+    return new Promise((resolve) => {
+      GM_xmlhttpRequest({
+        method: "GET",
+        url: apiUrl,
+        timeout: 12e3,
+        headers: { Accept: "application/json" },
+        onload: (resp) => {
+          if (resp.status >= 200 && resp.status < 400) {
+            try {
+              const json = JSON.parse(resp.responseText);
+              if (json?.item) {
+                resolve(json.item);
+                return;
+              }
+            } catch {
+            }
+          }
+          resolve(null);
+        },
+        onerror: () => resolve(null),
+        ontimeout: () => resolve(null)
+      });
+    });
+  }
+  async function fetchVintedHtml(url) {
+    try {
+      const res = await fetch(url, {
+        credentials: "include",
+        headers: { Accept: "text/html,application/xhtml+xml" }
+      });
+      if (res.ok) return await res.text();
+    } catch {
+    }
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: "GET",
+        url,
+        timeout: 15e3,
+        onload: (resp) => {
+          if (resp.status >= 200 && resp.status < 400 && resp.responseText) {
+            resolve(resp.responseText);
+          } else {
+            reject(new Error(`Vinted HTTP ${resp.status}`));
+          }
+        },
+        onerror: () => reject(new Error("Erreur reseau Vinted")),
+        ontimeout: () => reject(new Error("Timeout Vinted"))
+      });
+    });
+  }
+  function normalizeVintedFromApi(item, adUrl) {
+    const price = parseMoney(item.price ?? item.price_numeric);
+    const totalPrice = parseMoney(item.total_item_price);
+    const serviceFee = parseMoney(item.service_fee);
+    const brand = typeof item.brand === "object" ? item.brand?.title : item.brand_title || item.brand;
+    const size = typeof item.size === "object" ? item.size?.title : item.size_title || item.size;
+    const colors = [item.color1, item.color2].filter(Boolean).join(", ") || null;
+    const specs = {};
+    if (brand) specs["Marque"] = brand;
+    if (size) specs["Taille"] = size;
+    if (item.status) specs["Etat"] = item.status;
+    if (colors) specs["Couleur"] = colors;
+    if (item.package_size_id || item.package_size) {
+      specs["Format colis"] = typeof item.package_size === "object" ? item.package_size?.title : String(item.package_size);
+    }
+    if (item.material || item.composition) {
+      specs["Matiere"] = item.material || item.composition;
+    }
+    if (item.view_count != null) specs["Vues"] = String(item.view_count);
+    if (item.favourite_count != null) specs["Favoris"] = String(item.favourite_count);
+    if (item.is_reserved) specs["Statut"] = "Reserve";
+    if (item.is_closed) specs["Statut"] = "Vendu / Cloture";
+    if (Array.isArray(item.item_attributes)) {
+      item.item_attributes.forEach((attr) => {
+        const k = attr?.title || attr?.code;
+        const v = Array.isArray(attr?.values) ? attr.values.map((x) => x.title || x).join(", ") : attr?.value;
+        if (k && v && !specs[k]) specs[k] = String(v);
+      });
+    }
+    const photos = [
+      ...new Set(
+        (item.photos || []).map((p) => normalizeVintedPhotoUrl(p?.full_size_url || p?.high_resolution?.url || p?.url)).filter(Boolean)
+      )
+    ];
+    const user = item.user || {};
+    let sellerNote = null;
+    if (typeof user.feedback_reputation === "number") {
+      const score = user.feedback_reputation <= 1 ? user.feedback_reputation * 5 : user.feedback_reputation;
+      sellerNote = `${score.toFixed(1)}/5`;
+    }
+    const priceInsights = {};
+    if (totalPrice != null && totalPrice !== price) {
+      priceInsights.prix_protection_incluse_eur = totalPrice;
+    }
+    if (serviceFee != null) {
+      priceInsights.frais_protection_eur = serviceFee;
+    }
+    const categoryName = item.catalog_title || item.catalog?.title || item.category || (brand ? `Articles_${brand}` : "Articles");
+    return {
+      plateforme: {
+        nom: "VINTED",
+        dossier: "Vinted",
+        prefixe: "VINTED",
+        couleur_rgb: [0, 119, 130]
+      },
+      id: String(item.id),
+      url: item.url || adUrl,
+      exporte_le: (/* @__PURE__ */ new Date()).toISOString(),
+      source_extraction: "vinted_api_v2",
+      categorie: {
+        id: item.catalog_id || null,
+        nom: categoryName,
+        slug: null
+      },
+      titre: item.title || "Article Vinted",
+      prix_eur: price,
+      indicateurs_prix: priceInsights,
+      date_publication: formatDateIso(item.created_at_ts || item.created_at),
+      derniere_maj: formatDateIso(item.updated_at_ts || item.updated_at),
+      localisation: {
+        ville: user.city || item.city || null,
+        code_postal: null,
+        departement: user.country_title || item.country || null,
+        region: null
+      },
+      vendeur: {
+        nom: user.login || null,
+        type: user.business ? "Professionnel" : "Particulier",
+        note: sellerNote,
+        nb_avis: user.feedback_count ?? null
+      },
+      caracteristiques: specs,
+      liens_utiles: {},
+      historique_autoviza: null,
+      description: item.description || "",
+      photos: {
+        nombre: photos.length,
+        urls_hd: photos
+      }
+    };
+  }
+  function extractVintedFromDoc(doc, adUrl, itemId) {
+    let ldProduct = null;
+    doc.querySelectorAll('script[type="application/ld+json"]').forEach((s) => {
+      try {
+        const data = JSON.parse(s.textContent);
+        const candidates = Array.isArray(data) ? data : [data];
+        candidates.forEach((entry) => {
+          if (entry?.["@type"] === "Product") ldProduct = entry;
+        });
+      } catch {
+      }
+    });
+    const title = doc.querySelector('[data-testid="item-page-summary-plugin"] h1')?.textContent?.trim() || doc.querySelector("h1")?.textContent?.trim() || ldProduct?.name || doc.title.split("|")[0].trim();
+    const priceEl = doc.querySelector('[data-testid="item-price"]');
+    const price = parseMoney(priceEl?.textContent) ?? parseMoney(ldProduct?.offers?.price);
+    const totalPriceEl = doc.querySelector('[data-testid="item-total-price"], [aria-label*="Protection acheteurs"]');
+    const totalPrice = parseMoney(totalPriceEl?.textContent);
+    const descEl = doc.querySelector('[itemprop="description"]') || doc.querySelector('[data-testid="item-description"]');
+    const description = (descEl?.innerText || descEl?.textContent || "").trim() || ldProduct?.description || "";
+    const specs = {};
+    if (ldProduct?.brand?.name) specs["Marque"] = ldProduct.brand.name;
+    if (ldProduct?.color) specs["Couleur"] = ldProduct.color;
+    doc.querySelectorAll('.details-list__item, [data-testid^="item-attributes-"]').forEach((row) => {
+      const texts = Array.from(row.querySelectorAll(".details-list__item-title, .details-list__item-value, span, p, a")).map((el) => el.textContent.trim()).filter(Boolean);
+      const unique = [...new Set(texts)];
+      if (unique.length >= 2) {
+        const k = unique[0].replace(/:$/, "").trim();
+        const v = unique[unique.length - 1].trim();
+        if (k && v && k.length < 40 && v.length < 80 && !specs[k]) {
+          specs[k] = v;
+        }
+      }
+    });
+    const breadcrumbs = Array.from(doc.querySelectorAll('nav[aria-label*="breadcrumb"] a, ul.breadcrumbs a, [data-testid="breadcrumbs"] a')).map((a) => a.textContent.trim()).filter((t) => t && !/^accueil$/i.test(t));
+    const categoryName = breadcrumbs.slice(-2).join("_") || specs["Marque"] || "Articles";
+    const sellerName = doc.querySelector('[data-testid="item-owner-username"]')?.textContent?.trim() || doc.querySelector('a[href^="/member/"] h4, a[href^="/member/"] span')?.textContent?.trim() || null;
+    const photoSet = /* @__PURE__ */ new Set();
+    if (ldProduct?.image) {
+      const ldImgs = Array.isArray(ldProduct.image) ? ldProduct.image : [ldProduct.image];
+      ldImgs.forEach((u) => {
+        const clean = normalizeVintedPhotoUrl(u);
+        if (clean) photoSet.add(clean);
+      });
+    }
+    const galleryImgs = doc.querySelectorAll(
+      '[data-testid^="item-photo"] img[src*="vinted.net"], .item-photos img[src*="vinted.net"], figure img[src*="vinted.net"]'
+    );
+    galleryImgs.forEach((img) => {
+      if (img.closest('[data-testid="grid-item"], .feed-grid__item')) return;
+      const clean = normalizeVintedPhotoUrl(img.currentSrc || img.src);
+      if (clean) photoSet.add(clean);
+    });
+    if (!title && !description && photoSet.size === 0) return null;
+    const priceInsights = {};
+    if (totalPrice != null && totalPrice !== price) {
+      priceInsights.prix_protection_incluse_eur = totalPrice;
+    }
+    return {
+      plateforme: {
+        nom: "VINTED",
+        dossier: "Vinted",
+        prefixe: "VINTED",
+        couleur_rgb: [0, 119, 130]
+      },
+      id: String(itemId),
+      url: adUrl,
+      exporte_le: (/* @__PURE__ */ new Date()).toISOString(),
+      source_extraction: "vinted_dom_fallback",
+      categorie: {
+        id: null,
+        nom: categoryName,
+        slug: null
+      },
+      titre: title || "Article Vinted",
+      prix_eur: price,
+      indicateurs_prix: priceInsights,
+      date_publication: null,
+      derniere_maj: null,
+      localisation: {
+        ville: specs["Emplacement"] || null,
+        code_postal: null,
+        departement: null,
+        region: null
+      },
+      vendeur: {
+        nom: sellerName,
+        type: "Particulier",
+        note: null,
+        nb_avis: null
+      },
+      caracteristiques: specs,
+      liens_utiles: {},
+      historique_autoviza: null,
+      description,
+      photos: {
+        nombre: photoSet.size,
+        urls_hd: Array.from(photoSet)
+      }
+    };
+  }
+  var vintedAdapter = {
+    id: "vinted",
+    matchHost: (host) => /(^|\.)vinted\.fr$/i.test(host),
+    theme: {
+      primary: "#007782",
+      primaryHover: "#005f68",
+      bg: "#f0f9fa",
+      border: "#b3dfe3",
+      label: "#005f68",
+      secondaryHover: "#dff2f4"
+    },
+    parseUrl: parseVintedUrl,
+    async loadAdData(adUrl, onStatus) {
+      const parsed = parseVintedUrl(adUrl);
+      if (!parsed) throw new Error("URL Vinted non reconnue.");
+      const currentParsed = parseVintedUrl(location.href);
+      const isCurrentItemPage = currentParsed && currentParsed.id === parsed.id;
+      if (onStatus) onStatus("API Vinted...");
+      const apiItem = await fetchVintedApiItem(parsed.id);
+      if (apiItem) return normalizeVintedFromApi(apiItem, adUrl);
+      if (isCurrentItemPage) {
+        const domAd = extractVintedFromDoc(document, adUrl, parsed.id);
+        if (domAd) return domAd;
+      }
+      const html = await fetchVintedHtml(adUrl);
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const htmlAd = extractVintedFromDoc(doc, adUrl, parsed.id);
+      if (htmlAd) return htmlAd;
+      throw new Error("Impossible de lire l'article Vinted (ouvre la fiche puis réessaie).");
+    },
+    findListCards(currentPageAdId) {
+      const results = [];
+      const seenIds = /* @__PURE__ */ new Set();
+      const links = document.querySelectorAll('a[href*="/items/"]');
+      links.forEach((link) => {
+        if (link.closest("header, nav, footer")) return;
+        const parsed = parseVintedUrl(link.href);
+        if (!parsed || parsed.id === currentPageAdId || seenIds.has(parsed.id)) return;
+        const card = link.closest('[data-testid="grid-item"], .feed-grid__item, .new-item-box__container, article') || link.parentElement;
+        if (!card || card.offsetHeight < 80) return;
+        seenIds.add(parsed.id);
+        results.push({ id: parsed.id, url: link.href, container: card, mountTarget: card });
+      });
+      return results;
+    },
+    findFullPageMount() {
+      const summary = document.querySelector('[data-testid="item-page-summary-plugin"]');
+      if (summary) return { anchor: summary, position: "afterend" };
+      const h1 = document.querySelector("h1");
+      if (h1 && h1.parentElement) return { anchor: h1, position: "afterend" };
+      return null;
+    }
+  };
+
+  // src/adapters/index.js
+  var ADAPTERS = [leboncoinAdapter, vintedAdapter];
+  function getActiveAdapter(hostname = location.hostname) {
+    return ADAPTERS.find((a) => a.matchHost(hostname)) || null;
   }
 
   // src/utils/download.js
@@ -600,6 +1014,8 @@
     const margin = 14;
     const contentW = pageW - margin * 2;
     let y = margin;
+    const [r, g, b] = ad.plateforme?.couleur_rgb || [236, 90, 19];
+    const siteName = sanitizeForPdf(ad.plateforme?.nom || "LEBONCOIN");
     const ensureSpace = (neededHeight) => {
       if (y + neededHeight > pageH - margin) {
         doc.addPage();
@@ -607,38 +1023,42 @@
       }
     };
     const catHeader = sanitizeForPdf((ad.categorie?.nom || "ANNONCE").toUpperCase());
-    doc.setFillColor(236, 90, 19);
+    doc.setFillColor(r, g, b);
     doc.rect(0, 0, pageW, 12, "F");
     doc.setTextColor(255, 255, 255);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(10);
-    doc.text(`LEBONCOIN - ${catHeader}`, margin, 8);
+    doc.text(`${siteName} - ${catHeader}`, margin, 8);
     doc.setFont("helvetica", "normal");
     doc.text(`ID ${sanitizeForPdf(ad.id)}`, pageW - margin, 8, { align: "right" });
     y = 20;
     doc.setTextColor(20, 20, 20);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(15);
-    const titleLines = doc.splitTextToSize(sanitizeForPdf(ad.titre || "Annonce"), contentW - 38);
+    const titleLines = doc.splitTextToSize(sanitizeForPdf(ad.titre || "Annonce"), contentW - 40);
     doc.text(titleLines, margin, y);
     if (ad.prix_eur != null) {
-      doc.setTextColor(236, 90, 19);
+      doc.setTextColor(r, g, b);
       doc.setFontSize(16);
-      const priceStr = `${ad.prix_eur.toLocaleString("fr-FR").replace(/\s/g, " ")} EUR`;
-      doc.text(sanitizeForPdf(priceStr), pageW - margin, y, { align: "right" });
+      doc.text(sanitizeForPdf(formatEur(ad.prix_eur)), pageW - margin, y, { align: "right" });
     }
     y += Math.max(titleLines.length * 6, 8) + 2;
     doc.setTextColor(80, 80, 80);
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9.5);
     const locParts = [
-      ad.localisation.ville,
-      ad.localisation.code_postal,
-      ad.localisation.departement
+      ad.localisation?.ville,
+      ad.localisation?.code_postal,
+      ad.localisation?.departement
     ].filter(Boolean);
+    const sellerExtra = [
+      ad.vendeur?.nom,
+      ad.vendeur?.note ? `Note ${ad.vendeur.note}` : null,
+      ad.vendeur?.nb_avis != null ? `${ad.vendeur.nb_avis} avis` : null
+    ].filter(Boolean).join(", ");
     const metaLine = [
       locParts.length ? `Lieu : ${locParts.join(" ")}` : null,
-      `Vendeur : ${ad.vendeur.type}${ad.vendeur.nom ? ` (${ad.vendeur.nom})` : ""}`,
+      `Vendeur : ${ad.vendeur?.type || "Particulier"}${sellerExtra ? ` (${sellerExtra})` : ""}`,
       ad.date_publication ? `Publiee : ${ad.date_publication.slice(0, 16).replace("T", " ")}` : null
     ].filter(Boolean).join("  |  ");
     const metaLines = doc.splitTextToSize(sanitizeForPdf(metaLine), contentW);
@@ -646,22 +1066,26 @@
     y += metaLines.length * 4.5 + 1;
     const pi = ad.indicateurs_prix || {};
     const priceInsightParts = [
-      pi.ancien_prix_eur ? `Ancien prix : ${pi.ancien_prix_eur} EUR` : null,
+      pi.prix_protection_incluse_eur != null ? `Total avec protection acheteur : ${formatEur(pi.prix_protection_incluse_eur)}` : null,
+      pi.frais_protection_eur != null ? `Frais protection : ${formatEur(pi.frais_protection_eur)}` : null,
+      pi.ancien_prix_eur ? `Ancien prix : ${formatEur(pi.ancien_prix_eur)}` : null,
       pi.estimation_min_eur && pi.estimation_max_eur ? `Estimation LBC : ${pi.estimation_min_eur} - ${pi.estimation_max_eur} EUR` : null,
       pi.positionnement_prix ? `Positionnement : ${pi.positionnement_prix}` : null
     ].filter(Boolean);
     if (priceInsightParts.length > 0) {
-      doc.setTextColor(180, 83, 9);
+      doc.setTextColor(r, g, b);
       doc.setFont("helvetica", "bold");
       doc.setFontSize(9);
-      doc.text(sanitizeForPdf(priceInsightParts.join("  |  ")), margin, y);
-      y += 4.5;
+      const piLines = doc.splitTextToSize(sanitizeForPdf(priceInsightParts.join("  |  ")), contentW);
+      doc.text(piLines, margin, y);
+      y += piLines.length * 4.5;
     }
     doc.setTextColor(37, 99, 235);
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8.5);
-    doc.text(sanitizeForPdf(ad.url), margin, y);
-    y += 6;
+    const urlLines = doc.splitTextToSize(sanitizeForPdf(ad.url), contentW);
+    doc.text(urlLines, margin, y);
+    y += urlLines.length * 4 + 2;
     const allSpecs = Object.entries(ad.caracteristiques || {});
     const shortSpecs = allSpecs.filter(([, v]) => String(v).length <= 32);
     const longSpecs = allSpecs.filter(([, v]) => String(v).length > 32);
@@ -851,7 +1275,7 @@
   }
 
   // src/ui/actionBar.js
-  function createActionBar(adUrl, isFullPage = false) {
+  function createActionBar(adUrl, adapter2, isFullPage = false) {
     const bar = document.createElement("div");
     bar.className = `lbc-ai-bar ${isFullPage ? "lbc-ai-bar--fullpage" : ""}`;
     bar.dataset.lbcAiBar = "1";
@@ -879,7 +1303,7 @@
         const originalText = btn.textContent;
         try {
           btn.textContent = "Chargement...";
-          const adData = await loadAdData(adUrl, (status) => {
+          const adData = await adapter2.loadAdData(adUrl, (status) => {
             btn.textContent = status;
           });
           let lastResult = null;
@@ -900,7 +1324,7 @@
             btn.textContent = originalText;
           }, 2e3);
         } catch (err) {
-          console.error("[LBC Universal Exporter]", err);
+          console.error(`[Ads Exporter - ${adapter2.id}]`, err);
           showToast(
             `Echec export : ${err.message || err}. Astuce : ouvre l'annonce puis clique sur le bouton en haut.`,
             true,
@@ -925,64 +1349,65 @@
   }
 
   // src/main.js
-  GM_addStyle(styles_default);
-  function injectListCardButtons() {
-    const currentParsed = parseAdUrl(location.href);
-    const currentPageAdId = currentParsed ? currentParsed.id : null;
-    const links = document.querySelectorAll('a[href*="/ad/"], a[href$=".htm"]');
-    links.forEach((link) => {
-      if (link.closest("header, nav, footer")) return;
-      const parsed = parseAdUrl(link.href);
-      if (!parsed || parsed.id === currentPageAdId) return;
-      const card = link.closest('article, [data-qa-id="aditem_container"], [data-test-id="ad"]') || link;
-      if (card.dataset.lbcAiInjected === parsed.id) return;
-      if (card.querySelector('[data-lbc-ai-bar="1"]')) return;
-      if (card.offsetHeight < 80) return;
-      card.dataset.lbcAiInjected = parsed.id;
-      const bar = createActionBar(link.href, false);
-      if (card.tagName === "A" && card.parentElement && card.parentElement.children.length === 1 && !card.parentElement.querySelector('[data-lbc-ai-bar="1"]')) {
-        card.parentElement.appendChild(bar);
-      } else {
-        card.appendChild(bar);
+  var adapter = getActiveAdapter();
+  if (adapter) {
+    GM_addStyle(styles_default);
+    const root = document.documentElement;
+    root.style.setProperty("--ads-primary", adapter.theme.primary);
+    root.style.setProperty("--ads-primary-hover", adapter.theme.primaryHover);
+    root.style.setProperty("--ads-bg", adapter.theme.bg);
+    root.style.setProperty("--ads-border", adapter.theme.border);
+    root.style.setProperty("--ads-label", adapter.theme.label);
+    root.style.setProperty("--ads-secondary-hover", adapter.theme.secondaryHover);
+    const injectListCardButtons = () => {
+      const currentParsed = adapter.parseUrl(location.href);
+      const currentPageAdId = currentParsed ? currentParsed.id : null;
+      const cards = adapter.findListCards(currentPageAdId);
+      cards.forEach(({ id, url, container, mountTarget }) => {
+        if (container.dataset.lbcAiInjected === id) return;
+        if (mountTarget.querySelector('[data-lbc-ai-bar="1"]')) return;
+        container.dataset.lbcAiInjected = id;
+        const bar = createActionBar(url, adapter, false);
+        mountTarget.appendChild(bar);
+      });
+    };
+    const injectFullAdButton = () => {
+      const parsed = adapter.parseUrl(location.href);
+      const existing = document.getElementById("lbc-ai-fullpage-bar");
+      if (!parsed) {
+        if (existing) existing.remove();
+        return;
       }
-    });
-  }
-  function injectFullAdButton() {
-    const parsed = parseAdUrl(location.href);
-    const existing = document.getElementById("lbc-ai-fullpage-bar");
-    if (!parsed) {
+      if (existing && existing.dataset.adId === parsed.id) return;
       if (existing) existing.remove();
-      return;
-    }
-    if (existing && existing.dataset.adId === parsed.id) return;
-    if (existing) existing.remove();
-    const bar = createActionBar(location.href, true);
-    bar.id = "lbc-ai-fullpage-bar";
-    bar.dataset.adId = parsed.id;
-    const h1 = document.querySelector("h1");
-    if (h1 && h1.parentElement) {
-      h1.insertAdjacentElement("afterend", bar);
-    } else {
-      bar.classList.add("lbc-ai-bar--floating");
-      document.body.appendChild(bar);
-    }
+      const bar = createActionBar(location.href, adapter, true);
+      bar.id = "lbc-ai-fullpage-bar";
+      bar.dataset.adId = parsed.id;
+      const mount = adapter.findFullPageMount();
+      if (mount && mount.anchor) {
+        mount.anchor.insertAdjacentElement(mount.position, bar);
+      } else {
+        bar.classList.add("lbc-ai-bar--floating");
+        document.body.appendChild(bar);
+      }
+    };
+    let debounceTimer = null;
+    const scanPage = () => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        injectFullAdButton();
+        injectListCardButtons();
+      }, 250);
+    };
+    const observer = new MutationObserver(scanPage);
+    observer.observe(document.body, { childList: true, subtree: true });
+    let lastUrl = location.href;
+    setInterval(() => {
+      if (location.href !== lastUrl) {
+        lastUrl = location.href;
+        scanPage();
+      }
+    }, 500);
+    scanPage();
   }
-  var debounceTimer = null;
-  function scanPage() {
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      injectFullAdButton();
-      injectListCardButtons();
-    }, 250);
-  }
-  var observer = new MutationObserver(scanPage);
-  observer.observe(document.body, { childList: true, subtree: true });
-  var lastUrl = location.href;
-  setInterval(() => {
-    if (location.href !== lastUrl) {
-      lastUrl = location.href;
-      scanPage();
-    }
-  }, 500);
-  scanPage();
 })();
