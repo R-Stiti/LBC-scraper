@@ -1,9 +1,9 @@
 {
   "name": "lbc-scraper",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
-  "description": "Userscript Tampermonkey multi-sites (Leboncoin + Vinted) pour exporter les annonces en PDF (texte + photos HD) et JSON.",
+  "description": "Userscript Tampermonkey multi-sites (Leboncoin + Vinted) pour exporter les annonces en PDF (texte original + traduction + photos HD) et JSON.",
   "scripts": {
     "build": "node build.mjs",
     "watch": "node build.mjs --watch"

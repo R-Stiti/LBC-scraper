@@ -52,7 +52,27 @@ export async function exportPdf(ad, onStatus) {
     doc.setFontSize(16);
     doc.text(sanitizeForPdf(formatEur(ad.prix_eur)), pageW - margin, y, { align: 'right' });
   }
-  y += Math.max(titleLines.length * 6, 8) + 2;
+  y += Math.max(titleLines.length * 6, 8) + 1;
+
+  // --- Sous-titre alternatif (original ou traduit si différent) ---
+  const origTitle = (ad.textes?.titre_original || '').trim();
+  const tradTitle = (ad.textes?.titre_traduit || '').trim();
+  if (
+    origTitle &&
+    tradTitle &&
+    origTitle.replace(/\s+/g, ' ').toLowerCase() !== tradTitle.replace(/\s+/g, ' ').toLowerCase()
+  ) {
+    const showingTrad = (ad.titre || '').trim() === tradTitle;
+    const altLabel = showingTrad ? `Titre original : ${origTitle}` : `Titre traduit : ${tradTitle}`;
+    doc.setTextColor(95, 95, 95);
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(9.5);
+    const altLines = doc.splitTextToSize(sanitizeForPdf(altLabel), contentW);
+    doc.text(altLines, margin, y);
+    y += altLines.length * 4.4 + 1;
+  } else {
+    y += 1;
+  }
 
   // --- Sous-infos (Lieu, Vendeur + Note Vinted, Date) ---
   doc.setTextColor(80, 80, 80);
@@ -266,27 +286,110 @@ export async function exportPdf(ad, onStatus) {
     y += 3;
   }
 
-  // --- Description ---
-  ensureSpace(16);
-  doc.setTextColor(20, 20, 20);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11.5);
-  doc.text('Description du vendeur', margin, y);
-  y += 5.5;
+  // --- Description (bilingue pour Vinted si disponible) ---
+  const drawTextSection = (heading, badge, bodyText, noteText, bgRgb, borderRgb) => {
+    ensureSpace(20);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(borderRgb[0], borderRgb[1], borderRgb[2]);
+    doc.text(sanitizeForPdf(badge ? `${heading} (${badge})` : heading), margin, y);
+    y += 1.8;
+    doc.setDrawColor(borderRgb[0], borderRgb[1], borderRgb[2]);
+    doc.setLineWidth(0.5);
+    doc.line(margin, y, margin + contentW, y);
+    doc.setLineWidth(0.2);
+    y += 4.5;
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.setTextColor(35, 35, 35);
-  const descLines = doc.splitTextToSize(
-    sanitizeForPdf(ad.description || 'Aucune description.'),
-    contentW
-  );
-  const lineH = 4.6;
+    const lines = doc.splitTextToSize(sanitizeForPdf(bodyText || 'Aucune description.'), contentW - 4);
+    const lineH = 4.6;
+    lines.forEach((line) => {
+      ensureSpace(lineH + 1);
+      if (bgRgb) {
+        doc.setFillColor(bgRgb[0], bgRgb[1], bgRgb[2]);
+        doc.rect(margin, y - 3.3, contentW, lineH, 'F');
+      }
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.4);
+      doc.setTextColor(30, 30, 30);
+      doc.text(line, margin + 2, y);
+      y += lineH;
+    });
 
-  for (const line of descLines) {
-    ensureSpace(lineH);
-    doc.text(line, margin, y);
-    y += lineH;
+    if (noteText) {
+      y += 1;
+      const nLines = doc.splitTextToSize(sanitizeForPdf(noteText), contentW);
+      ensureSpace(nLines.length * 4 + 1);
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.2);
+      doc.setTextColor(120, 120, 120);
+      doc.text(nLines, margin, y);
+      y += nLines.length * 4;
+    }
+    y += 4;
+  };
+
+  const tx = ad.textes;
+  const origDesc = (tx?.description_originale || '').trim();
+  const tradDesc = (tx?.description_traduite || '').trim();
+  const hasBothDesc =
+    origDesc &&
+    tradDesc &&
+    origDesc.replace(/\s+/g, ' ').toLowerCase() !== tradDesc.replace(/\s+/g, ' ').toLowerCase();
+
+  if (hasBothDesc) {
+    drawTextSection(
+      'Description originale',
+      tx.langue_source || 'texte source',
+      origDesc,
+      null,
+      [240, 249, 250],
+      [0, 119, 130]
+    );
+    drawTextSection(
+      'Traduction automatique (Vinted)',
+      tx.source_traduction || 'auto',
+      tradDesc,
+      'Traduction fournie par Vinted - se fier au texte original ci-dessus pour les details techniques.',
+      [248, 250, 252],
+      [75, 85, 99]
+    );
+  } else if (tx && tradDesc && !origDesc) {
+    drawTextSection(
+      'Description (traduction Vinted)',
+      tx.langue_source || 'auto',
+      tradDesc,
+      'Texte original non recupere (ouvre la fiche produit ou verifie le bouton Voir l original).',
+      [248, 250, 252],
+      [75, 85, 99]
+    );
+  } else if (tx && origDesc) {
+    const hint =
+      tx.source_traduction === 'hors_fiche'
+        ? 'Export depuis la grille : ouvre la fiche pour activer la bascule original/traduction.'
+        : 'Aucune traduction distincte detectee (article deja en francais ou bascule absente).';
+    drawTextSection('Description originale', tx.langue_source || null, origDesc, hint, null, [20, 20, 20]);
+  } else {
+    ensureSpace(16);
+    doc.setTextColor(20, 20, 20);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11.5);
+    doc.text('Description du vendeur', margin, y);
+    y += 5.5;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(35, 35, 35);
+    const descLines = doc.splitTextToSize(
+      sanitizeForPdf(ad.description || 'Aucune description.'),
+      contentW
+    );
+    const lineH = 4.6;
+
+    for (const line of descLines) {
+      ensureSpace(lineH);
+      doc.text(line, margin, y);
+      y += lineH;
+    }
   }
 
   // --- Photos HD (2 par page A4) ---
