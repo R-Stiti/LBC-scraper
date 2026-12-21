@@ -47,7 +47,6 @@ export function normalizeAd(raw, adUrl, parsedUrl) {
       return;
     }
 
-    // Regroupe les clés vehicle_history_teaser_* au lieu de polluer le tableau principal
     if (key.startsWith('vehicle_history_teaser_')) {
       const shortKey = key.replace('vehicle_history_teaser_', '');
       teaserHistory[shortKey] = strVal;
@@ -69,6 +68,12 @@ export function normalizeAd(raw, adUrl, parsedUrl) {
   );
 
   return {
+    plateforme: {
+      nom: 'LEBONCOIN',
+      dossier: 'Leboncoin',
+      prefixe: 'LBC',
+      couleur_rgb: [236, 90, 19]
+    },
     id: String(raw.list_id || parsedUrl.id || ''),
     url: raw.url || adUrl,
     exporte_le: new Date().toISOString(),

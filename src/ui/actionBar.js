@@ -1,9 +1,8 @@
-import { loadAdData } from '../extractors/normalize.js';
 import { exportJson } from '../exporters/json.js';
 import { exportPdf } from '../exporters/pdf.js';
 import { showToast } from './toast.js';
 
-export function createActionBar(adUrl, isFullPage = false) {
+export function createActionBar(adUrl, adapter, isFullPage = false) {
   const bar = document.createElement('div');
   bar.className = `lbc-ai-bar ${isFullPage ? 'lbc-ai-bar--fullpage' : ''}`;
   bar.dataset.lbcAiBar = '1';
@@ -37,7 +36,7 @@ export function createActionBar(adUrl, isFullPage = false) {
 
       try {
         btn.textContent = 'Chargement...';
-        const adData = await loadAdData(adUrl, (status) => {
+        const adData = await adapter.loadAdData(adUrl, (status) => {
           btn.textContent = status;
         });
         let lastResult = null;
@@ -63,7 +62,7 @@ export function createActionBar(adUrl, isFullPage = false) {
           btn.textContent = originalText;
         }, 2000);
       } catch (err) {
-        console.error('[LBC Universal Exporter]', err);
+        console.error(`[Ads Exporter - ${adapter.id}]`, err);
         showToast(
           `Echec export : ${err.message || err}. Astuce : ouvre l'annonce puis clique sur le bouton en haut.`,
           true,

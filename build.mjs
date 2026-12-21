@@ -9,10 +9,11 @@ const banner = `// ==UserScript==
 // @name         LBC Universal Exporter (PDF + JSON par catégorie)
 // @namespace    https://www.leboncoin.fr/
 // @version      ${pkg.version}
-// @description  Exporte n'importe quelle annonce Leboncoin en PDF (fiche + Autoviza + description + photos HD) et/ou JSON, rangés dans LBC_Exporter/<Catégorie>/.
+// @description  Exporte les annonces Leboncoin et Vinted en PDF (fiche + historique + description + photos HD) et/ou JSON, rangés par site, catégorie et date.
 // @updateURL    ${RAW_URL}
 // @downloadURL  ${RAW_URL}
 // @match        https://www.leboncoin.fr/*
+// @match        https://www.vinted.fr/*
 // @require      https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
@@ -20,6 +21,10 @@ const banner = `// ==UserScript==
 // @connect      www.leboncoin.fr
 // @connect      img.leboncoin.fr
 // @connect      autoviza.fr
+// @connect      www.vinted.fr
+// @connect      vinted.net
+// @connect      images1.vinted.net
+// @connect      images.vinted.net
 // @run-at       document-idle
 // ==/UserScript==
 `;

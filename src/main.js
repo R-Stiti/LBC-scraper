@@ -1,86 +1,79 @@
 import styles from './ui/styles.css';
-import { parseAdUrl } from './utils/format.js';
+import { getActiveAdapter } from './adapters/index.js';
 import { createActionBar } from './ui/actionBar.js';
 
-GM_addStyle(styles);
+const adapter = getActiveAdapter();
 
-function injectListCardButtons() {
-  const currentParsed = parseAdUrl(location.href);
-  const currentPageAdId = currentParsed ? currentParsed.id : null;
-  const links = document.querySelectorAll('a[href*="/ad/"], a[href$=".htm"]');
+if (adapter) {
+  GM_addStyle(styles);
 
-  links.forEach((link) => {
-    if (link.closest('header, nav, footer')) return;
-    const parsed = parseAdUrl(link.href);
-    if (!parsed || parsed.id === currentPageAdId) return;
+  const root = document.documentElement;
+  root.style.setProperty('--ads-primary', adapter.theme.primary);
+  root.style.setProperty('--ads-primary-hover', adapter.theme.primaryHover);
+  root.style.setProperty('--ads-bg', adapter.theme.bg);
+  root.style.setProperty('--ads-border', adapter.theme.border);
+  root.style.setProperty('--ads-label', adapter.theme.label);
+  root.style.setProperty('--ads-secondary-hover', adapter.theme.secondaryHover);
 
-    const card =
-      link.closest('article, [data-qa-id="aditem_container"], [data-test-id="ad"]') ||
-      link;
+  const injectListCardButtons = () => {
+    const currentParsed = adapter.parseUrl(location.href);
+    const currentPageAdId = currentParsed ? currentParsed.id : null;
+    const cards = adapter.findListCards(currentPageAdId);
 
-    if (card.dataset.lbcAiInjected === parsed.id) return;
-    if (card.querySelector('[data-lbc-ai-bar="1"]')) return;
-    if (card.offsetHeight < 80) return;
+    cards.forEach(({ id, url, container, mountTarget }) => {
+      if (container.dataset.lbcAiInjected === id) return;
+      if (mountTarget.querySelector('[data-lbc-ai-bar="1"]')) return;
 
-    card.dataset.lbcAiInjected = parsed.id;
-    const bar = createActionBar(link.href, false);
+      container.dataset.lbcAiInjected = id;
+      const bar = createActionBar(url, adapter, false);
+      mountTarget.appendChild(bar);
+    });
+  };
 
-    if (
-      card.tagName === 'A' &&
-      card.parentElement &&
-      card.parentElement.children.length === 1 &&
-      !card.parentElement.querySelector('[data-lbc-ai-bar="1"]')
-    ) {
-      card.parentElement.appendChild(bar);
-    } else {
-      card.appendChild(bar);
+  const injectFullAdButton = () => {
+    const parsed = adapter.parseUrl(location.href);
+    const existing = document.getElementById('lbc-ai-fullpage-bar');
+
+    if (!parsed) {
+      if (existing) existing.remove();
+      return;
     }
-  });
-}
 
-function injectFullAdButton() {
-  const parsed = parseAdUrl(location.href);
-  const existing = document.getElementById('lbc-ai-fullpage-bar');
-
-  if (!parsed) {
+    if (existing && existing.dataset.adId === parsed.id) return;
     if (existing) existing.remove();
-    return;
-  }
 
-  if (existing && existing.dataset.adId === parsed.id) return;
-  if (existing) existing.remove();
+    const bar = createActionBar(location.href, adapter, true);
+    bar.id = 'lbc-ai-fullpage-bar';
+    bar.dataset.adId = parsed.id;
 
-  const bar = createActionBar(location.href, true);
-  bar.id = 'lbc-ai-fullpage-bar';
-  bar.dataset.adId = parsed.id;
+    const mount = adapter.findFullPageMount();
+    if (mount && mount.anchor) {
+      mount.anchor.insertAdjacentElement(mount.position, bar);
+    } else {
+      bar.classList.add('lbc-ai-bar--floating');
+      document.body.appendChild(bar);
+    }
+  };
 
-  const h1 = document.querySelector('h1');
-  if (h1 && h1.parentElement) {
-    h1.insertAdjacentElement('afterend', bar);
-  } else {
-    bar.classList.add('lbc-ai-bar--floating');
-    document.body.appendChild(bar);
-  }
+  let debounceTimer = null;
+  const scanPage = () => {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      injectFullAdButton();
+      injectListCardButtons();
+    }, 250);
+  };
+
+  const observer = new MutationObserver(scanPage);
+  observer.observe(document.body, { childList: true, subtree: true });
+
+  let lastUrl = location.href;
+  setInterval(() => {
+    if (location.href !== lastUrl) {
+      lastUrl = location.href;
+      scanPage();
+    }
+  }, 500);
+
+  scanPage();
 }
-
-let debounceTimer = null;
-function scanPage() {
-  clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    injectFullAdButton();
-    injectListCardButtons();
-  }, 250);
-}
-
-const observer = new MutationObserver(scanPage);
-observer.observe(document.body, { childList: true, subtree: true });
-
-let lastUrl = location.href;
-setInterval(() => {
-  if (location.href !== lastUrl) {
-    lastUrl = location.href;
-    scanPage();
-  }
-}, 500);
-
-scanPage();

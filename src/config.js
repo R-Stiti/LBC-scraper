@@ -1,6 +1,7 @@
-export const ROOT_FOLDER = 'LBC_Exporter';
+export const ROOT_FOLDER = 'Ads_Exporter';
 export const AD_URL_REGEX = /\/ad\/([a-z0-9_-]+)\/(\d+)(?:[/?#]|$)/i;
 export const LEGACY_AD_REGEX = /\/([a-z0-9_-]+)\/(\d+)\.htm(?:[/?#]|$)/i;
+export const VINTED_ITEM_REGEX = /\/items\/(\d+)(?:-[^/?#]*)?(?:[/?#]|$)/i;
 
 export const MAX_IMG_DIM = 1280;
 export const JPEG_QUALITY = 0.82;

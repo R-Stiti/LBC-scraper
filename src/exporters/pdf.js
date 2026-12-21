@@ -1,4 +1,4 @@
-import { sanitizeForPdf, buildRelativePath } from '../utils/format.js';
+import { sanitizeForPdf, buildRelativePath, formatEur } from '../utils/format.js';
 import { downloadBlobToPath } from '../utils/download.js';
 import { downloadAllPhotos } from './images.js';
 
@@ -18,6 +18,9 @@ export async function exportPdf(ad, onStatus) {
   const contentW = pageW - margin * 2;
   let y = margin;
 
+  const [r, g, b] = ad.plateforme?.couleur_rgb || [236, 90, 19];
+  const siteName = sanitizeForPdf(ad.plateforme?.nom || 'LEBONCOIN');
+
   const ensureSpace = (neededHeight) => {
     if (y + neededHeight > pageH - margin) {
       doc.addPage();
@@ -25,14 +28,14 @@ export async function exportPdf(ad, onStatus) {
     }
   };
 
-  // --- Bandeau dynamique ---
+  // --- Bandeau dynamique (Orange LBC / Teal Vinted) ---
   const catHeader = sanitizeForPdf((ad.categorie?.nom || 'ANNONCE').toUpperCase());
-  doc.setFillColor(236, 90, 19);
+  doc.setFillColor(r, g, b);
   doc.rect(0, 0, pageW, 12, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.text(`LEBONCOIN - ${catHeader}`, margin, 8);
+  doc.text(`${siteName} - ${catHeader}`, margin, 8);
   doc.setFont('helvetica', 'normal');
   doc.text(`ID ${sanitizeForPdf(ad.id)}`, pageW - margin, 8, { align: 'right' });
 
@@ -41,29 +44,37 @@ export async function exportPdf(ad, onStatus) {
   doc.setTextColor(20, 20, 20);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
-  const titleLines = doc.splitTextToSize(sanitizeForPdf(ad.titre || 'Annonce'), contentW - 38);
+  const titleLines = doc.splitTextToSize(sanitizeForPdf(ad.titre || 'Annonce'), contentW - 40);
   doc.text(titleLines, margin, y);
 
   if (ad.prix_eur != null) {
-    doc.setTextColor(236, 90, 19);
+    doc.setTextColor(r, g, b);
     doc.setFontSize(16);
-    const priceStr = `${ad.prix_eur.toLocaleString('fr-FR').replace(/\s/g, ' ')} EUR`;
-    doc.text(sanitizeForPdf(priceStr), pageW - margin, y, { align: 'right' });
+    doc.text(sanitizeForPdf(formatEur(ad.prix_eur)), pageW - margin, y, { align: 'right' });
   }
   y += Math.max(titleLines.length * 6, 8) + 2;
 
-  // --- Sous-infos ---
+  // --- Sous-infos (Lieu, Vendeur + Note Vinted, Date) ---
   doc.setTextColor(80, 80, 80);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   const locParts = [
-    ad.localisation.ville,
-    ad.localisation.code_postal,
-    ad.localisation.departement
+    ad.localisation?.ville,
+    ad.localisation?.code_postal,
+    ad.localisation?.departement
   ].filter(Boolean);
+
+  const sellerExtra = [
+    ad.vendeur?.nom,
+    ad.vendeur?.note ? `Note ${ad.vendeur.note}` : null,
+    ad.vendeur?.nb_avis != null ? `${ad.vendeur.nb_avis} avis` : null
+  ]
+    .filter(Boolean)
+    .join(', ');
+
   const metaLine = [
     locParts.length ? `Lieu : ${locParts.join(' ')}` : null,
-    `Vendeur : ${ad.vendeur.type}${ad.vendeur.nom ? ` (${ad.vendeur.nom})` : ''}`,
+    `Vendeur : ${ad.vendeur?.type || 'Particulier'}${sellerExtra ? ` (${sellerExtra})` : ''}`,
     ad.date_publication ? `Publiee : ${ad.date_publication.slice(0, 16).replace('T', ' ')}` : null
   ]
     .filter(Boolean)
@@ -73,9 +84,16 @@ export async function exportPdf(ad, onStatus) {
   doc.text(metaLines, margin, y);
   y += metaLines.length * 4.5 + 1;
 
+  // --- Indicateurs de prix ---
   const pi = ad.indicateurs_prix || {};
   const priceInsightParts = [
-    pi.ancien_prix_eur ? `Ancien prix : ${pi.ancien_prix_eur} EUR` : null,
+    pi.prix_protection_incluse_eur != null
+      ? `Total avec protection acheteur : ${formatEur(pi.prix_protection_incluse_eur)}`
+      : null,
+    pi.frais_protection_eur != null
+      ? `Frais protection : ${formatEur(pi.frais_protection_eur)}`
+      : null,
+    pi.ancien_prix_eur ? `Ancien prix : ${formatEur(pi.ancien_prix_eur)}` : null,
     pi.estimation_min_eur && pi.estimation_max_eur
       ? `Estimation LBC : ${pi.estimation_min_eur} - ${pi.estimation_max_eur} EUR`
       : null,
@@ -83,18 +101,20 @@ export async function exportPdf(ad, onStatus) {
   ].filter(Boolean);
 
   if (priceInsightParts.length > 0) {
-    doc.setTextColor(180, 83, 9);
+    doc.setTextColor(r, g, b);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
-    doc.text(sanitizeForPdf(priceInsightParts.join('  |  ')), margin, y);
-    y += 4.5;
+    const piLines = doc.splitTextToSize(sanitizeForPdf(priceInsightParts.join('  |  ')), contentW);
+    doc.text(piLines, margin, y);
+    y += piLines.length * 4.5;
   }
 
   doc.setTextColor(37, 99, 235);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.text(sanitizeForPdf(ad.url), margin, y);
-  y += 6;
+  const urlLines = doc.splitTextToSize(sanitizeForPdf(ad.url), contentW);
+  doc.text(urlLines, margin, y);
+  y += urlLines.length * 4 + 2;
 
   // --- Caractéristiques ---
   const allSpecs = Object.entries(ad.caracteristiques || {});
@@ -157,7 +177,7 @@ export async function exportPdf(ad, onStatus) {
     y += 4;
   }
 
-  // --- Historique Autoviza (si disponible) ---
+  // --- Historique Autoviza (LBC Voitures) ---
   const av = ad.historique_autoviza;
   if (av) {
     ensureSpace(18);
@@ -178,7 +198,6 @@ export async function exportPdf(ad, onStatus) {
       doc.text(sanitizeForPdf(`Rapport non recupere automatiquement (${av.erreur || 'voir lien'}).`), margin, y);
       y += 5;
     } else {
-      // Encadré d'alertes
       if (av.alertes && av.alertes.length > 0) {
         const alertLines = av.alertes.flatMap((a) =>
           doc.splitTextToSize(sanitizeForPdf(`! ${a}`), contentW - 6)
@@ -195,7 +214,6 @@ export async function exportPdf(ad, onStatus) {
         y += boxH + 3;
       }
 
-      // Timeline
       if (av.evenements && av.evenements.length > 0) {
         doc.setFontSize(8.5);
         av.evenements.forEach((ev, idx) => {

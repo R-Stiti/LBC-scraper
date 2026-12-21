@@ -1,4 +1,4 @@
-import { ROOT_FOLDER, AD_URL_REGEX, LEGACY_AD_REGEX } from '../config.js';
+import { ROOT_FOLDER, AD_URL_REGEX, LEGACY_AD_REGEX, VINTED_ITEM_REGEX } from '../config.js';
 
 export function parseAdUrl(url) {
   if (!url) return null;
@@ -10,6 +10,13 @@ export function parseAdUrl(url) {
     return null;
   }
   return { categorySlug, id };
+}
+
+export function parseVintedUrl(url) {
+  if (!url) return null;
+  const m = url.match(VINTED_ITEM_REGEX);
+  if (!m) return null;
+  return { id: m[1] };
 }
 
 export function sanitizePathSegment(str, maxLen = 65) {
@@ -25,18 +32,27 @@ export function sanitizePathSegment(str, maxLen = 65) {
 
 export function sanitizeForPdf(text) {
   return String(text ?? '')
-    .replace(/€/g, 'EUR')
-    .replace(/œ/g, 'oe')
-    .replace(/Œ/g, 'OE')
-    .replace(/[’‘]/g, "'")
-    .replace(/[“”«»]/g, '"')
-    .replace(/[–—]/g, '-')
+    .replace(/\u20AC/g, 'EUR')
+    .replace(/\u0153/g, 'oe')
+    .replace(/\u0152/g, 'OE')
+    .replace(/[\u2019\u2018]/g, "'")
+    .replace(/[\u201C\u201D\u00AB\u00BB]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
     .replace(/[\u00a0\u202f\u2009]/g, ' ')
-    .replace(/•/g, '-')
-    .replace(/…/g, '...')
+    .replace(/\u2022/g, '-')
+    .replace(/\u2026/g, '...')
     .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '')
     .replace(/[ \t]+\n/g, '\n')
     .trim();
+}
+
+export function formatEur(val) {
+  const num = Number(val);
+  if (Number.isNaN(num)) return String(val);
+  const formatted = Number.isInteger(num)
+    ? num.toLocaleString('fr-FR')
+    : num.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${formatted.replace(/\s/g, ' ')} EUR`;
 }
 
 function getLocalDateFolder() {
@@ -48,6 +64,8 @@ function getLocalDateFolder() {
 }
 
 export function buildRelativePath(ad, ext) {
+  const siteFolder = sanitizePathSegment(ad.plateforme?.dossier || 'Leboncoin', 25);
+  const prefix = sanitizePathSegment(ad.plateforme?.prefixe || 'LBC', 12);
   const categoryFolder = sanitizePathSegment(
     ad.categorie?.nom || ad.categorie?.slug || 'Autres',
     40
@@ -59,22 +77,30 @@ export function buildRelativePath(ad, ext) {
 
   if (k.brand || k.u_car_brand) {
     nameParts = [
-      'LBC',
+      prefix,
       k.brand || k.u_car_brand,
       k.model || k.u_car_model,
       k.regdate,
-      ad.prix_eur != null ? `${ad.prix_eur}eur` : null,
+      ad.prix_eur != null ? `${Math.round(ad.prix_eur)}eur` : null,
+      ad.id
+    ];
+  } else if (ad.caracteristiques?.Marque) {
+    nameParts = [
+      prefix,
+      ad.caracteristiques.Marque,
+      (ad.titre || 'article').split(/\s+/).slice(0, 5).join('_'),
+      ad.prix_eur != null ? `${Math.round(ad.prix_eur)}eur` : null,
       ad.id
     ];
   } else {
     nameParts = [
-      'LBC',
+      prefix,
       (ad.titre || 'annonce').split(/\s+/).slice(0, 6).join('_'),
-      ad.prix_eur != null ? `${ad.prix_eur}eur` : null,
+      ad.prix_eur != null ? `${Math.round(ad.prix_eur)}eur` : null,
       ad.id
     ];
   }
 
   const baseName = sanitizePathSegment(nameParts.filter(Boolean).join('_'), 75);
-  return `${ROOT_FOLDER}/${categoryFolder}/${dateFolder}/${baseName}.${ext}`;
+  return `${ROOT_FOLDER}/${siteFolder}/${categoryFolder}/${dateFolder}/${baseName}.${ext}`;
 }
