@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LBC Universal Exporter (PDF + JSON par catégorie)
 // @namespace    https://www.leboncoin.fr/
-// @version      2.1.0
+// @version      2.1.1
 // @description  Exporte les annonces Leboncoin et Vinted en PDF (fiche + historique + description + photos HD) et/ou JSON, rangés par site, catégorie et date.
 // @updateURL    https://raw.githubusercontent.com/R-Stiti/LBC-scraper/main/dist/lbc-universal-exporter.user.js
 // @downloadURL  https://raw.githubusercontent.com/R-Stiti/LBC-scraper/main/dist/lbc-universal-exporter.user.js
@@ -536,8 +536,9 @@
   };
 
   // src/adapters/vinted.js
-  var SHOW_ORIGINAL_RE = /(?:voir|afficher)\s+(?:le\s+texte\s+|l['’])?original|texte\s+original|(?:see|show|view)\s+original/i;
-  var SHOW_TRANSLATION_RE = /^(?:traduire|translate)(?:\b|$)|voir\s+la\s+traduction|afficher\s+la\s+traduction|(?:see|show|view)\s+translation/i;
+  var SHOW_ORIGINAL_RE = /(?:montrer|voir|afficher)\s+(?:le\s+texte\s+|la\s+version\s+|l['’])?original|texte\s+original|version\s+originale|d['’]origine|(?:see|show|view)\s+original/i;
+  var SHOW_TRANSLATION_RE = /(?:montrer|voir|afficher)\s+la\s+traduction|\b(?:traduire|translate)\b|(?:see|show|view)\s+translation/i;
+  var TRANSLATED_BY_RE = /traduit(?:e)?\s+par|translated\s+by/i;
   var EXPAND_DESC_RE = /^(?:plus|voir plus|lire la suite|afficher plus|more|read more|\.{3}\s*plus)$/i;
   var IGNORED_SPEC_KEYS_RE = /^(?:acheter|message|envoyer un message|faire une offre|favoris|partager|signaler|protection acheteurs|frais de port|en savoir plus|paiement|livraison|suivre|contacter|voir le profil)$/i;
   var IGNORED_SPEC_VALS_RE = /^(?:acheter|message|faire une offre|suivre|voir plus|plus|moins)$/i;
@@ -588,7 +589,7 @@
   function readCleanText(el) {
     if (!el) return "";
     const clone = el.cloneNode(true);
-    clone.querySelectorAll('button, [role="button"], script, style, svg').forEach((n) => n.remove());
+    clone.querySelectorAll('button, [role="button"], [data-testid="translation-control"], script, style, svg').forEach((n) => n.remove());
     clone.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
     clone.querySelectorAll("p, div, li").forEach((blk) => blk.append("\n"));
     return (clone.textContent || "").replace(/\r\n/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/\n\s*(?:plus|moins|voir plus|voir moins|read more|show less)\s*$/i, "").trim();
@@ -610,6 +611,7 @@
     const scope = descEl.parentElement || descEl;
     const candidates = scope.querySelectorAll('button, [role="button"]');
     for (const el of candidates) {
+      if (el.closest('[data-testid="translation-control"]')) continue;
       const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
       if (EXPAND_DESC_RE.test(txt)) {
         el.click();
@@ -619,24 +621,163 @@
     }
     return false;
   }
-  function getToggleScopes(descEl) {
+  function extractFlightStrings(raw) {
+    const out = [];
+    const marker = "__next_f.push([";
+    let idx = 0;
+    while ((idx = raw.indexOf(marker, idx)) !== -1) {
+      const comma = raw.indexOf(",", idx + marker.length);
+      if (comma === -1) break;
+      let q = comma + 1;
+      while (q < raw.length && /\s/.test(raw[q])) q++;
+      if (raw[q] !== '"') {
+        idx = comma + 1;
+        continue;
+      }
+      let i = q + 1;
+      let escaped = false;
+      while (i < raw.length) {
+        const ch = raw[i];
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          break;
+        }
+        i++;
+      }
+      if (i < raw.length && raw[i] === '"') {
+        try {
+          const decoded = JSON.parse(raw.slice(q, i + 1));
+          if (typeof decoded === "string") out.push(decoded);
+        } catch {
+        }
+        idx = i + 1;
+      } else {
+        break;
+      }
+    }
+    return out;
+  }
+  function extractBalancedObject(str, openIdx) {
+    if (openIdx < 0 || str[openIdx] !== "{") return null;
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    const limit = Math.min(str.length, openIdx + 12e4);
+    for (let i = openIdx; i < limit; i++) {
+      const ch = str[i];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) return str.slice(openIdx, i + 1);
+      }
+    }
+    return null;
+  }
+  function findEnclosingObjects(str, pos, maxLevels = 3) {
+    const results = [];
+    let searchFrom = pos;
+    const minPos = Math.max(0, pos - 2e4);
+    for (let lvl = 0; lvl < maxLevels; lvl++) {
+      const braceIdx = str.lastIndexOf("{", searchFrom);
+      if (braceIdx === -1 || braceIdx < minPos) break;
+      const rawObj = extractBalancedObject(str, braceIdx);
+      if (rawObj) {
+        try {
+          const parsed = JSON.parse(rawObj);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            results.push(parsed);
+          }
+        } catch {
+        }
+      }
+      searchFrom = braceIdx - 1;
+    }
+    return results;
+  }
+  function extractSsrItemPayload(doc, itemId) {
+    const chunks = [];
+    doc.querySelectorAll("script").forEach((s) => {
+      if (s.type === "application/ld+json") return;
+      const raw = s.textContent || "";
+      if (!raw) return;
+      if (raw.includes("__next_f.push")) {
+        chunks.push(...extractFlightStrings(raw));
+      } else if (raw.includes(String(itemId)) || raw.includes("feedback_reputation")) {
+        chunks.push(raw);
+      }
+    });
+    if (chunks.length === 0) return null;
+    const fullText = chunks.join("\n");
+    const merged = {};
+    const idRe = new RegExp(`"(?:id|item_id)"\\s*:\\s*"?${itemId}"?(?=[,\\s}])`, "g");
+    let m;
+    while ((m = idRe.exec(fullText)) !== null) {
+      const objs = findEnclosingObjects(fullText, m.index, 2);
+      for (const obj of objs) {
+        const candidate = obj.item && String(obj.item.id) === String(itemId) ? obj.item : String(obj.id) === String(itemId) || String(obj.item_id) === String(itemId) ? obj : null;
+        if (!candidate) continue;
+        const keys = Object.keys(candidate);
+        if (keys.length < 3) continue;
+        for (const k of keys) {
+          const v = candidate[k];
+          if (v !== void 0 && v !== null && v !== "") {
+            if (merged[k] === void 0 || Array.isArray(v) && (!Array.isArray(merged[k]) || v.length > merged[k].length)) {
+              merged[k] = v;
+            }
+          }
+        }
+      }
+    }
+    if (!merged.user || !merged.user.login) {
+      const sellerId = merged.user_id || merged.seller_id || merged.user?.id;
+      const userRe = sellerId ? new RegExp(`"id"\\s*:\\s*"?${sellerId}"?(?=[,\\s}])`, "g") : /"feedback_reputation"\s*:/g;
+      let um;
+      while ((um = userRe.exec(fullText)) !== null) {
+        const objs = findEnclosingObjects(fullText, um.index, 2);
+        for (const obj of objs) {
+          const u = obj.user?.login ? obj.user : obj.login ? obj : null;
+          if (u && (u.feedback_reputation != null || u.feedback_count != null || sellerId && String(u.id) === String(sellerId))) {
+            merged.user = { ...merged.user || {}, ...u };
+            break;
+          }
+        }
+        if (merged.user?.login) break;
+      }
+    }
+    return Object.keys(merged).length > 0 ? merged : null;
+  }
+  function classifyToggleLabel(label) {
+    if (SHOW_ORIGINAL_RE.test(label)) return "viewing_translated";
+    if (SHOW_TRANSLATION_RE.test(label)) return "viewing_original";
+    if (TRANSLATED_BY_RE.test(label)) return "viewing_translated";
+    return null;
+  }
+  function findTranslationToggle(descEl) {
+    const direct = document.querySelector('[data-testid="translation-control"]');
+    if (direct) {
+      const label = [direct.textContent, direct.getAttribute("aria-label")].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+      const mode = classifyToggleLabel(label) || "viewing_translated";
+      return { el: direct, mode, label };
+    }
     const scopes = [];
     let node = descEl;
-    for (let i = 0; i < 4 && node && node !== document.body; i++) {
+    for (let i = 0; i < 5 && node && node !== document.body; i++) {
       if (node.querySelector('[data-testid="grid-item"], .feed-grid__item')) break;
       scopes.push(node);
       node = node.parentElement;
     }
     const summary = document.querySelector('[data-testid="item-page-summary-plugin"]');
     if (summary && !scopes.includes(summary)) scopes.push(summary);
-    const aside = descEl?.closest("aside, section");
-    if (aside && !scopes.includes(aside) && !aside.querySelector('[data-testid="grid-item"]')) {
-      scopes.push(aside);
-    }
-    return scopes;
-  }
-  function findTranslationToggle(descEl) {
-    const scopes = getToggleScopes(descEl);
     for (const scope of scopes) {
       const candidates = scope.querySelectorAll('button, [role="button"], a');
       for (const el of candidates) {
@@ -648,42 +789,21 @@
           if (href && href !== "#" && !href.startsWith("javascript:")) continue;
         }
         const label = [el.textContent, el.getAttribute("aria-label")].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
-        if (!label || label.length > 80) continue;
-        if (SHOW_ORIGINAL_RE.test(label)) {
-          return { el, mode: "viewing_translated", scope };
-        }
-        if (SHOW_TRANSLATION_RE.test(label)) {
-          return { el, mode: "viewing_original", scope };
-        }
+        if (!label || label.length > 90) continue;
+        const mode = classifyToggleLabel(label);
+        if (mode) return { el, mode, label };
       }
     }
     return null;
   }
-  function detectSourceLanguage(scopes, descEl) {
-    const langAttr = descEl?.getAttribute("lang") || descEl?.closest("[lang]")?.getAttribute("lang");
-    if (langAttr && !/^fr(-|$)/i.test(langAttr) && langAttr !== document.documentElement.lang) {
-      return langAttr;
-    }
-    for (const scope of scopes) {
-      const nodes = scope.querySelectorAll("span, p, div, small");
-      for (const n of nodes) {
-        if (n.children.length > 2) continue;
-        const t = (n.textContent || "").replace(/\s+/g, " ").trim();
-        if (!t || t.length > 120) continue;
-        const m = t.match(/traduit(?:e)?\s+(?:de\s+l['’]|du\s+|de\s+|depuis\s+(?:l['’]|le\s+|la\s+)?)(.+?)(?:\s+par\s+|\s*[·|•]|$)/i) || t.match(/langue\s+d['’]origine\s*:\s*([^\n·|•]+)/i) || t.match(/translated\s+from\s+([^\n·|•]+?)(?:\s+by\s+|\s*[·|•]|$)/i);
-        if (m && m[1]) return m[1].trim();
-      }
-    }
-    return null;
-  }
-  async function waitForPairChange(before, timeoutMs = 3e3) {
+  async function waitForPairChange(before, timeoutMs = 3500) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       await sleep(100);
       await expandTruncatedDescription(getDescEl(document));
       const curr = readCurrentPair(document);
       if (hasDistinctPair(curr.desc, before.desc) || hasDistinctPair(curr.title, before.title)) {
-        await sleep(150);
+        await sleep(180);
         await expandTruncatedDescription(getDescEl(document));
         return { changed: true, pair: readCurrentPair(document) };
       }
@@ -694,27 +814,15 @@
     const descEl = getDescEl(document);
     await expandTruncatedDescription(descEl);
     const before = readCurrentPair(document);
-    const scopes = getToggleScopes(descEl);
-    let sourceLang = detectSourceLanguage(scopes, descEl);
     const toggle = findTranslationToggle(descEl);
     if (!toggle) {
-      return {
-        hasToggle: false,
-        hasBoth: false,
-        mode: null,
-        before,
-        sourceLang
-      };
+      return { hasToggle: false, hasBoth: false, mode: null, before };
     }
     if (onStatus) {
       onStatus(toggle.mode === "viewing_translated" ? "Texte original..." : "Traduction...");
     }
     toggle.el.click();
-    const { changed, pair: after } = await waitForPairChange(before, 3e3);
-    if (!sourceLang) {
-      const newDescEl = getDescEl(document);
-      sourceLang = detectSourceLanguage(getToggleScopes(newDescEl), newDescEl);
-    }
+    const { changed, pair: after } = await waitForPairChange(before, 3500);
     try {
       const restoreToggle = findTranslationToggle(getDescEl(document));
       if (restoreToggle && restoreToggle.mode !== toggle.mode) {
@@ -723,13 +831,7 @@
     } catch {
     }
     if (!changed) {
-      return {
-        hasToggle: true,
-        hasBoth: false,
-        mode: toggle.mode,
-        before,
-        sourceLang
-      };
+      return { hasToggle: true, hasBoth: false, mode: toggle.mode, before };
     }
     const original = toggle.mode === "viewing_translated" ? after : before;
     const translated = toggle.mode === "viewing_translated" ? before : after;
@@ -739,53 +841,8 @@
       mode: toggle.mode,
       before,
       original,
-      translated,
-      sourceLang
+      translated
     };
-  }
-  function getApiHeaders() {
-    const headers = {
-      Accept: "application/json, text/plain, */*",
-      "X-Requested-With": "XMLHttpRequest"
-    };
-    const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content");
-    if (csrf) headers["X-CSRF-Token"] = csrf;
-    return headers;
-  }
-  async function fetchVintedApiItem(itemId) {
-    const apiUrl = `https://www.vinted.fr/api/v2/items/${itemId}`;
-    const headers = getApiHeaders();
-    try {
-      const res = await fetch(apiUrl, { credentials: "include", headers });
-      if (res.ok) {
-        const json = await res.json();
-        if (json?.item) return json.item;
-      }
-    } catch {
-    }
-    return new Promise((resolve) => {
-      GM_xmlhttpRequest({
-        method: "GET",
-        url: apiUrl,
-        timeout: 12e3,
-        headers,
-        onload: (resp) => {
-          if (resp.status >= 200 && resp.status < 400) {
-            try {
-              const json = JSON.parse(resp.responseText);
-              if (json?.item) {
-                resolve(json.item);
-                return;
-              }
-            } catch {
-            }
-          }
-          resolve(null);
-        },
-        onerror: () => resolve(null),
-        ontimeout: () => resolve(null)
-      });
-    });
   }
   async function fetchVintedHtml(url) {
     try {
@@ -813,116 +870,9 @@
       });
     });
   }
-  function normalizeVintedFromApi(item, adUrl) {
-    const cleanUrl = cleanVintedUrl(item.url || adUrl);
-    const price = parseMoney(item.price ?? item.price_numeric);
-    const totalPrice = parseMoney(item.total_item_price);
-    const serviceFee = parseMoney(item.service_fee);
-    const brand = typeof item.brand === "object" ? item.brand?.title : item.brand_title || item.brand;
-    const size = typeof item.size === "object" ? item.size?.title : item.size_title || item.size;
-    const colors = [item.color1, item.color2].filter(Boolean).join(", ") || null;
-    const specs = {};
-    if (brand) specs["Marque"] = brand;
-    if (size) specs["Taille"] = size;
-    if (item.status) specs["Etat"] = item.status;
-    if (colors) specs["Couleur"] = colors;
-    if (item.package_size_id || item.package_size) {
-      specs["Format colis"] = typeof item.package_size === "object" ? item.package_size?.title : String(item.package_size);
-    }
-    if (item.material || item.composition) {
-      specs["Matiere"] = item.material || item.composition;
-    }
-    if (item.view_count != null) specs["Vues"] = String(item.view_count);
-    if (item.favourite_count != null) specs["Favoris"] = String(item.favourite_count);
-    if (item.is_reserved) specs["Statut"] = "Reserve";
-    if (item.is_closed) specs["Statut"] = "Vendu / Cloture";
-    if (Array.isArray(item.item_attributes)) {
-      item.item_attributes.forEach((attr) => {
-        const k = attr?.title || attr?.code;
-        const v = Array.isArray(attr?.values) ? attr.values.map((x) => x.title || x).join(", ") : attr?.value;
-        if (k && v && !specs[k]) specs[k] = String(v);
-      });
-    }
-    const photos = [
-      ...new Set(
-        (item.photos || []).map((p) => normalizeVintedPhotoUrl(p?.full_size_url || p?.high_resolution?.url || p?.url)).filter(Boolean)
-      )
-    ];
-    const user = item.user || {};
-    let sellerNote = null;
-    if (typeof user.feedback_reputation === "number") {
-      const score = user.feedback_reputation <= 1 ? user.feedback_reputation * 5 : user.feedback_reputation;
-      sellerNote = `${score.toFixed(1)}/5`;
-    }
-    const priceInsights = {};
-    if (totalPrice != null && totalPrice !== price) {
-      priceInsights.prix_protection_incluse_eur = totalPrice;
-    }
-    if (serviceFee != null) {
-      priceInsights.frais_protection_eur = serviceFee;
-    }
-    const categoryName = item.catalog_title || item.catalog?.title || item.category || (brand ? `Articles_${brand}` : "Articles");
-    const rawTitle = item.title || "";
-    const rawDesc = item.description || "";
-    const origTitle = item.original_title || item.title_original || rawTitle || null;
-    const origDesc = item.original_description || item.description_original || rawDesc || null;
-    const transTitle = item.translated_title || item.title_translated || (item.original_title ? rawTitle : null);
-    const transDesc = item.translated_description || item.description_translated || (item.original_description ? rawDesc : null);
-    const apiHasBoth = hasDistinctPair(origDesc, transDesc);
-    return {
-      plateforme: {
-        nom: "VINTED",
-        dossier: "Vinted",
-        prefixe: "VINTED",
-        couleur_rgb: [0, 119, 130]
-      },
-      id: String(item.id),
-      url: cleanUrl,
-      exporte_le: (/* @__PURE__ */ new Date()).toISOString(),
-      source_extraction: "vinted_api_v2",
-      categorie: {
-        id: item.catalog_id || null,
-        nom: categoryName,
-        slug: null
-      },
-      titre: transTitle || origTitle || "Article Vinted",
-      prix_eur: price,
-      indicateurs_prix: priceInsights,
-      date_publication: formatDateIso(item.created_at_ts || item.created_at),
-      derniere_maj: formatDateIso(item.updated_at_ts || item.updated_at),
-      localisation: {
-        ville: user.city || item.city || null,
-        code_postal: null,
-        departement: user.country_title || item.country || null,
-        region: null
-      },
-      vendeur: {
-        nom: user.login || null,
-        type: user.business ? "Professionnel" : "Particulier",
-        note: sellerNote,
-        nb_avis: user.feedback_count ?? null
-      },
-      caracteristiques: specs,
-      liens_utiles: {},
-      historique_autoviza: null,
-      textes: {
-        langue_source: item.original_language || item.source_language || item.language || null,
-        est_traduit: apiHasBoth,
-        titre_original: origTitle,
-        titre_traduit: apiHasBoth ? transTitle : null,
-        description_originale: origDesc,
-        description_traduite: apiHasBoth ? transDesc : null,
-        source_traduction: apiHasBoth ? "api" : "api_unique"
-      },
-      description: transDesc || origDesc || "",
-      photos: {
-        nombre: photos.length,
-        urls_hd: photos
-      }
-    };
-  }
   function extractVintedFromDoc(doc, adUrl, itemId) {
     const cleanUrl = cleanVintedUrl(adUrl);
+    const ssr = extractSsrItemPayload(doc, itemId);
     let ldProduct = null;
     doc.querySelectorAll('script[type="application/ld+json"]').forEach((s) => {
       try {
@@ -934,16 +884,28 @@
       } catch {
       }
     });
-    const title = readTitle(doc) || ldProduct?.name || doc.title.split("|")[0].trim();
+    const domTitle = readTitle(doc);
+    const ssrTitle = ssr?.title || "";
+    const title = domTitle || ssrTitle || ldProduct?.name || doc.title.split("|")[0].trim();
     const priceEl = doc.querySelector('[data-testid="item-price"]');
-    const price = parseMoney(priceEl?.textContent) ?? parseMoney(ldProduct?.offers?.price);
+    const price = parseMoney(ssr?.price ?? ssr?.price_numeric) ?? parseMoney(priceEl?.textContent) ?? parseMoney(ldProduct?.offers?.price);
     const totalPriceEl = doc.querySelector('[data-testid="item-total-price"], [aria-label*="Protection acheteurs"]');
-    const totalPrice = parseMoney(totalPriceEl?.textContent);
+    const totalPrice = parseMoney(ssr?.total_item_price) ?? parseMoney(totalPriceEl?.textContent);
+    const serviceFee = parseMoney(ssr?.service_fee);
     const descEl = getDescEl(doc);
-    const description = readCleanText(descEl) || String(ldProduct?.description || "").trim();
+    const domDesc = readCleanText(descEl);
+    const ssrDesc = String(ssr?.description || "").trim();
+    const description = domDesc || ssrDesc || String(ldProduct?.description || "").trim();
     const specs = {};
-    if (ldProduct?.brand?.name) specs["Marque"] = ldProduct.brand.name;
-    if (ldProduct?.color) specs["Couleur"] = ldProduct.color;
+    const ssrBrand = typeof ssr?.brand === "object" ? ssr.brand?.title : ssr?.brand_title || ssr?.brand;
+    const ssrSize = typeof ssr?.size === "object" ? ssr.size?.title : ssr?.size_title || ssr?.size;
+    const ssrColors = [ssr?.color1, ssr?.color2].filter(Boolean).join(", ");
+    if (ssrBrand || ldProduct?.brand?.name) specs["Marque"] = ssrBrand || ldProduct.brand.name;
+    if (ssrSize) specs["Taille"] = ssrSize;
+    if (ssr?.status) specs["Etat"] = ssr.status;
+    if (ssrColors || ldProduct?.color) specs["Couleur"] = ssrColors || ldProduct.color;
+    if (ssr?.view_count != null) specs["Vues"] = String(ssr.view_count);
+    if (ssr?.favourite_count != null) specs["Favoris"] = String(ssr.favourite_count);
     doc.querySelectorAll('.details-list__item, [data-testid^="item-attributes-"]').forEach((row) => {
       if (row.querySelector('a[href*="/messages"], [data-testid*="buy"], [data-testid*="offer"], [data-testid*="message"]')) {
         return;
@@ -959,9 +921,21 @@
       }
     });
     const breadcrumbs = Array.from(doc.querySelectorAll('nav[aria-label*="breadcrumb"] a, ul.breadcrumbs a, [data-testid="breadcrumbs"] a')).map((a) => a.textContent.trim()).filter((t) => t && !/^accueil$/i.test(t));
-    const categoryName = breadcrumbs.slice(-2).join("_") || specs["Marque"] || "Articles";
-    const sellerName = doc.querySelector('[data-testid="item-owner-username"]')?.textContent?.trim() || doc.querySelector('a[href^="/member/"] h4, a[href^="/member/"] span')?.textContent?.trim() || null;
+    const categoryName = ssr?.catalog_title || ssr?.catalog?.title || breadcrumbs.slice(-2).join("_") || specs["Marque"] || "Articles";
+    const user = ssr?.user || {};
+    const sellerName = user.login || doc.querySelector('[data-testid="item-owner-username"]')?.textContent?.trim() || doc.querySelector('a[href^="/member/"] h4, a[href^="/member/"] span')?.textContent?.trim() || null;
+    let sellerNote = null;
+    if (typeof user.feedback_reputation === "number") {
+      const score = user.feedback_reputation <= 1 ? user.feedback_reputation * 5 : user.feedback_reputation;
+      sellerNote = `${score.toFixed(1)}/5`;
+    }
     const photoSet = /* @__PURE__ */ new Set();
+    if (Array.isArray(ssr?.photos)) {
+      ssr.photos.forEach((p) => {
+        const clean = normalizeVintedPhotoUrl(p?.full_size_url || p?.high_resolution?.url || p?.url);
+        if (clean) photoSet.add(clean);
+      });
+    }
     if (ldProduct?.image) {
       const ldImgs = Array.isArray(ldProduct.image) ? ldProduct.image : [ldProduct.image];
       ldImgs.forEach((u) => {
@@ -969,10 +943,7 @@
         if (clean) photoSet.add(clean);
       });
     }
-    const galleryImgs = doc.querySelectorAll(
-      '[data-testid^="item-photo"] img[src*="vinted.net"], .item-photos img[src*="vinted.net"], figure img[src*="vinted.net"]'
-    );
-    galleryImgs.forEach((img) => {
+    doc.querySelectorAll('[data-testid^="item-photo"] img[src*="vinted.net"], .item-photos img[src*="vinted.net"], figure img[src*="vinted.net"]').forEach((img) => {
       if (img.closest('[data-testid="grid-item"], .feed-grid__item')) return;
       const clean = normalizeVintedPhotoUrl(img.currentSrc || img.src);
       if (clean) photoSet.add(clean);
@@ -981,6 +952,41 @@
     const priceInsights = {};
     if (totalPrice != null && totalPrice !== price) {
       priceInsights.prix_protection_incluse_eur = totalPrice;
+    }
+    if (serviceFee != null) {
+      priceInsights.frais_protection_eur = serviceFee;
+    }
+    const ssrOrigDesc = ssr?.original_description || ssr?.description_original || null;
+    const ssrOrigTitle = ssr?.original_title || ssr?.title_original || null;
+    let textes = {
+      langue_source: ssr?.original_language || ssr?.source_language || ssr?.language || null,
+      est_traduit: false,
+      titre_original: ssrOrigTitle,
+      titre_traduit: null,
+      description_originale: ssrOrigDesc || description || null,
+      description_traduite: null,
+      source_traduction: ssr ? "ssr_unique" : "dom_unique"
+    };
+    if (hasDistinctPair(ssrOrigDesc, domDesc)) {
+      textes = {
+        langue_source: textes.langue_source,
+        est_traduit: true,
+        titre_original: ssrOrigTitle || ssrTitle || null,
+        titre_traduit: domTitle || null,
+        description_originale: ssrOrigDesc,
+        description_traduite: domDesc,
+        source_traduction: "ssr_plus_dom"
+      };
+    } else if (hasDistinctPair(ssrDesc, domDesc)) {
+      textes = {
+        langue_source: textes.langue_source,
+        est_traduit: true,
+        titre_original: ssrTitle || null,
+        titre_traduit: domTitle || null,
+        description_originale: ssrDesc,
+        description_traduite: domDesc,
+        source_traduction: "ssr_plus_dom"
+      };
     }
     return {
       plateforme: {
@@ -992,41 +998,33 @@
       id: String(itemId),
       url: cleanUrl,
       exporte_le: (/* @__PURE__ */ new Date()).toISOString(),
-      source_extraction: "vinted_dom_fallback",
+      source_extraction: ssr ? "vinted_ssr_plus_dom" : "vinted_dom_fallback",
       categorie: {
-        id: null,
+        id: ssr?.catalog_id || null,
         nom: categoryName,
         slug: null
       },
       titre: title || "Article Vinted",
       prix_eur: price,
       indicateurs_prix: priceInsights,
-      date_publication: null,
-      derniere_maj: null,
+      date_publication: formatDateIso(ssr?.created_at_ts || ssr?.created_at),
+      derniere_maj: formatDateIso(ssr?.updated_at_ts || ssr?.updated_at),
       localisation: {
-        ville: specs["Emplacement"] || null,
+        ville: user.city || ssr?.city || specs["Emplacement"] || null,
         code_postal: null,
-        departement: null,
+        departement: user.country_title || ssr?.country || null,
         region: null
       },
       vendeur: {
         nom: sellerName,
-        type: "Particulier",
-        note: null,
-        nb_avis: null
+        type: user.business ? "Professionnel" : "Particulier",
+        note: sellerNote,
+        nb_avis: user.feedback_count ?? null
       },
       caracteristiques: specs,
       liens_utiles: {},
       historique_autoviza: null,
-      textes: {
-        langue_source: null,
-        est_traduit: false,
-        titre_original: null,
-        titre_traduit: null,
-        description_originale: description || null,
-        description_traduite: null,
-        source_traduction: "dom_unique"
-      },
+      textes,
       description,
       photos: {
         nombre: photoSet.size,
@@ -1052,16 +1050,11 @@
       if (!parsed) throw new Error("URL Vinted non reconnue.");
       const currentParsed = parseVintedUrl(location.href);
       const isCurrentItemPage = currentParsed && currentParsed.id === parsed.id;
+      if (onStatus) onStatus("Lecture Vinted...");
       let ad = null;
-      if (onStatus) onStatus("API Vinted...");
-      const apiItem = await fetchVintedApiItem(parsed.id);
-      if (apiItem) {
-        ad = normalizeVintedFromApi(apiItem, cleanUrl);
-      }
-      if (!ad && isCurrentItemPage) {
+      if (isCurrentItemPage) {
         ad = extractVintedFromDoc(document, cleanUrl, parsed.id);
-      }
-      if (!ad) {
+      } else {
         const html = await fetchVintedHtml(cleanUrl);
         const doc = new DOMParser().parseFromString(html, "text/html");
         ad = extractVintedFromDoc(doc, cleanUrl, parsed.id);
@@ -1075,7 +1068,7 @@
       );
       if (isCurrentItemPage && !alreadyBilingual) {
         const live = await captureLiveBilingualTexts(onStatus);
-        const sourceLang = live.sourceLang || ad.textes?.langue_source || null;
+        const sourceLang = ad.textes?.langue_source || null;
         if (live.hasBoth) {
           ad.textes = {
             langue_source: sourceLang,
@@ -1088,19 +1081,6 @@
           };
           ad.titre = ad.textes.titre_traduit || ad.textes.titre_original || ad.titre;
           ad.description = ad.textes.description_traduite || ad.textes.description_originale || ad.description;
-        } else if (hasDistinctPair(ad.description, live.before?.desc)) {
-          const viewingTrad = live.mode === "viewing_translated";
-          ad.textes = {
-            langue_source: sourceLang,
-            est_traduit: true,
-            titre_original: viewingTrad ? ad.titre : live.before.title,
-            titre_traduit: viewingTrad ? live.before.title : ad.titre,
-            description_originale: viewingTrad ? ad.description : live.before.desc,
-            description_traduite: viewingTrad ? live.before.desc : ad.description,
-            source_traduction: "api_plus_dom"
-          };
-          ad.titre = ad.textes.titre_traduit || ad.titre;
-          ad.description = ad.textes.description_traduite || ad.description;
         } else if (live.hasToggle) {
           const viewingTrad = live.mode === "viewing_translated";
           const keptDesc = live.before?.desc || ad.description || null;
@@ -1114,9 +1094,6 @@
             description_traduite: viewingTrad ? keptDesc : null,
             source_traduction: "toggle_sans_changement"
           };
-        } else if (sourceLang) {
-          ad.textes.langue_source = sourceLang;
-          ad.textes.est_traduit = true;
         }
       } else if (!isCurrentItemPage && !alreadyBilingual && ad.textes) {
         ad.textes.source_traduction = "hors_fiche";
